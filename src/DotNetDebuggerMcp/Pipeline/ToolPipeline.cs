@@ -206,11 +206,12 @@ public sealed class ToolPipeline
 
     /// <summary>
     /// 取指定调用的全量纯净行列表：缓存命中直接返回；未命中则并发单飞回源后写缓存。错误向上抛出，由调用方转为提示文本。 供既有执行入口与 call_sequence
-    /// 组合输出等场景复用（call_sequence 需逐成员取体行后自行合并布局）。
+    /// 组合输出等场景复用（call_sequence 需逐成员取体行后自行合并布局）。 共享回源的所有权独立于任何单个调用者：单个调用者的取消/超时只放弃它自己的等待并转为超时提示，
+    /// 不中断共享回源、不影响其他并发等待者。
     /// </summary>
     /// <param name="command">调用描述（程序集路径 + 反编译请求）。</param>
-    /// <param name="timeout">本次回源超时。</param>
-    /// <param name="cancellationToken">取消令牌。</param>
+    /// <param name="timeout">本次等待超时（共享回源本体另有独立预算，见 <see cref="StoreSourceAsync"/>）。</param>
+    /// <param name="cancellationToken">取消令牌（只约束本调用者的等待）。</param>
     /// <returns>反编译结果纯净行列表（不含头部与行号，供渲染期统一格式化）与是否缓存命中的标志。</returns>
     public async Task<(List<string> Lines, bool FromCache)> GetSourceLinesAsync(ToolCommand command, TimeSpan timeout, CancellationToken cancellationToken)
     {
@@ -226,21 +227,104 @@ public sealed class ToolPipeline
         var cached = _cache.Get(key);
         if (cached is not null) return (cached, true);
 
-        // 并发单飞：同 key 只启动一次进程内反编译，其余等待者复用同一 Lazy 承载的 Task
+        // 并发单飞：同 key 只启动一次进程内反编译，其余等待者复用同一 Lazy 承载的 Task；
+        // 回源本体不绑定首个调用者的取消令牌（见 StoreSourceAsync），等待者各自按自身 timeout/取消收敛
         var lazy = _inflight.GetOrAdd(key,
-            _ => new Lazy<Task<List<string>>>(() => RunSourceAsync(command, timeout, cancellationToken), LazyThreadSafetyMode.ExecutionAndPublication));
+            _ => new Lazy<Task<List<string>>>(() => StartSharedSourceAsync(key, command, timeout), LazyThreadSafetyMode.ExecutionAndPublication));
+        // 条目只在共享回源本体结束时移除（见 RemoveWhenCompletedAsync）：等待者退出时回源可能仍在跑，
+        // 后到同 key 请求必须复用它，而不是再启一次
+        cached = await AwaitSharedAsync(lazy.Value, timeout, cancellationToken);
+        return (cached, false);
+    }
+
+    /// <summary>
+    /// 启动共享回源并挂接收尾。<see cref="Lazy{T}"/> 的 ExecutionAndPublication 保证同一 key 至多执行一次，
+    /// 因此收尾也至多挂接一次。
+    /// </summary>
+    /// <param name="key">缓存键。</param>
+    /// <param name="command">启动回源的调用描述。</param>
+    /// <param name="timeout">启动请求的显式 timeout。</param>
+    /// <returns>共享回源任务。</returns>
+    private Task<List<string>> StartSharedSourceAsync(CacheKey key, ToolCommand command, TimeSpan timeout)
+    {
+        var shared = StoreSourceAsync(key, command, timeout);
+        _ = RemoveWhenCompletedAsync(key, shared);
+        return shared;
+    }
+
+    /// <summary>
+    /// 共享回源收尾：等回源本体结束后才移除单飞条目。等待本身也观察了回源异常，避免留下无人观察的 faulted Task；
+    /// 仍在等待的调用者不受影响，各自从自己的等待处拿到同一异常。
+    /// </summary>
+    /// <param name="key">缓存键。</param>
+    /// <param name="shared">共享回源任务。</param>
+    private async Task RemoveWhenCompletedAsync(CacheKey key, Task<List<string>> shared)
+    {
         try
         {
-            cached = await lazy.Value;
-            // 能走到这里说明回源未抛异常（超时/取消/错误提示等已在 RunSourceAsync 转为异常），结果必为正常反编译文本，直接写缓存
-            _cache.Put(key, cached);
-            return (cached, false);
+            await shared.ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // 有意不在此上报：异常已由仍在等待的调用者各自处理，这里只承担观察与收尾
         }
         finally
         {
-            _inflight.TryRemove(new KeyValuePair<CacheKey, Lazy<Task<List<string>>>>(key, lazy));
+            // 该 key 的条目在回源期间不会被其他路径移除或替换，故按 key 移除即精确移除本条
+            _inflight.TryRemove(key, out _);
         }
     }
+
+    /// <summary>
+    /// 共享回源本体：以独立令牌（<see cref="CancellationToken.None"/>）执行并在成功后写缓存，回源产物即使所有等待者都已放弃也保留在缓存。
+    /// 引擎级预算由 <see cref="SharedSourceTimeout"/> 给出——独立于任一等待者，任一等待者的短/零超时都不能打断共享回源。
+    /// </summary>
+    /// <param name="key">缓存键。</param>
+    /// <param name="command">启动回源的调用描述。</param>
+    /// <param name="timeout">启动请求的显式 timeout（小于全局默认时按默认下限处理）。</param>
+    /// <returns>反编译结果行列表。</returns>
+    private async Task<List<string>> StoreSourceAsync(CacheKey key, ToolCommand command, TimeSpan timeout)
+    {
+        var lines = await RunSourceAsync(command, SharedSourceTimeout(timeout), CancellationToken.None);
+        _cache.TryPutCurrent(key, lines);
+        return lines;
+    }
+
+    /// <summary>
+    /// 共享回源预算：下限取全局默认超时（<see cref="AppConfig.DefaultTimeout"/>），显式更大的启动请求保留其预算。
+    /// 该预算属于共享回源本身，不取任一等待者的 timeout，避免短/零超时的调用者把同 key 其他等待者一起打垮。
+    /// </summary>
+    /// <param name="starterTimeout">启动该 key 回源的请求 timeout。</param>
+    /// <returns>共享回源预算。</returns>
+    private static TimeSpan SharedSourceTimeout(TimeSpan starterTimeout)
+        => starterTimeout > AppConfig.DefaultTimeout ? starterTimeout : AppConfig.DefaultTimeout;
+
+    /// <summary>
+    /// 按本调用者自己的 timeout/取消令牌等待共享回源：超时或取消只放弃本次等待（转既有超时提示文本），共享回源继续服务其他等待者。
+    /// </summary>
+    /// <param name="shared">共享回源任务。</param>
+    /// <param name="timeout">本调用者的等待超时。</param>
+    /// <param name="cancellationToken">本调用者的取消令牌。</param>
+    /// <returns>回源结果行列表。</returns>
+    private static async Task<List<string>> AwaitSharedAsync(Task<List<string>> shared, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await shared.WaitAsync(timeout, cancellationToken);
+        }
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+        {
+            throw new InvalidOperationException(BuildTimeoutHint(timeout));
+        }
+    }
+
+    /// <summary>
+    /// 超时/取消提示文本（回源本体与各等待者的等待共用同一口径）。
+    /// </summary>
+    /// <param name="timeout">本次超时。</param>
+    /// <returns>中文提示。</returns>
+    private static string BuildTimeoutHint(TimeSpan timeout)
+        => $"反编译超时（超过 {timeout.TotalSeconds:0.#} 秒），已放弃本次反编译；可调大 timeoutSeconds 或改用 decompile_to_dir";
 
     /// <summary>
     /// 默认反编译探针：按 <see cref="DecompileKind"/> 分发到 <see cref="InProcessDecompiler"/> 静态入口（类型/成员/整模块），
@@ -272,7 +356,7 @@ public sealed class ToolPipeline
     /// <returns>反编译结果行列表。</returns>
     private async Task<List<string>> RunSourceAsync(ToolCommand command, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var timeoutHint = $"反编译超时（超过 {timeout.TotalSeconds:0.#} 秒），已放弃本次反编译；可调大 timeoutSeconds 或改用 decompile_to_dir";
+        var timeoutHint = BuildTimeoutHint(timeout);
         // 探针返回反编译文本或错误提示（未找到类型/超限/非法 token 等）；超时/取消语义由 RunWithTimeoutAsync 处理，不在此处展开。
         // 取消令牌随调用链透传给探针：RunWithTimeoutAsync 将同一令牌注入 work，探针再转发给引擎实现协作式中断
         var text = await InProcessDecompiler.RunWithTimeoutAsync(ct => _decompile(command, ct), timeout, cancellationToken, timeoutHint);

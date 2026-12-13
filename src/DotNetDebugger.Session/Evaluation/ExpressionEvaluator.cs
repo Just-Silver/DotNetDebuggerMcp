@@ -5,7 +5,7 @@ namespace DotNetDebugger.Session;
 
 /// <summary>
 /// 表达式读值安全子集求值器（P6）：解析（<see cref="ExpressionParser"/>）+ AST 求值调度。
-/// 路径节点经 Engine <c>EvaluatePathAsync</c> 逐段解引用（纯读、无 FuncEval，与 debug_frame 同一来源）；
+/// 路径节点经 Engine <c>EvaluateOnPumpAsync</c> 一次投泵完成（纯读、无 FuncEval，与 debug_frame 同一来源）；
 /// 一元 ! 与单次比较在本层标量化判定（数值统一 decimal、字符串 Ordinal、布尔仅 ==/!=）。
 /// 失败抛 <see cref="ExpressionEvaluationException"/>（中文可诊断，宿主直接展示；P7 条件断点据此判不命中）。
 /// </summary>
@@ -15,13 +15,29 @@ public static class ExpressionEvaluator
     public static Task<DebugEvalResult> EvaluateAsync(DebugSession session, int threadId, string expression, CancellationToken ct = default)
     {
         var ast = ExpressionParser.Parse(expression);
-        // P7：统一走同步核——工具线程 ≠ 泵线程，阻塞等待投泵任务安全（EvaluatePathAsync 经命令泵执行）
-        return Task.FromResult(EvaluateCore(ast, path => session.EvaluatePathAsync(threadId, path.Root, path.Segments, ct).GetAwaiter().GetResult()));
+        // 纯字面量/比较不碰进程：本层同步算完，不白占一条泵命令。
+        if (!ContainsPath(ast))
+            return Task.FromResult(EvaluateCore(ast, NoPathResolver));
+        // 含路径：整个表达式压进一条泵命令（多次解引用共享同一停点快照，不被排队的 continue/单步插队）。
+        return session.EvaluateOnPumpAsync(
+            resolve => EvaluateCore(ast, path => resolve(threadId, path.Root, path.Segments)), ct);
     }
+
+    /// <summary>无路径节点时求值核不会调用 resolver；命中即表示 AST 扫描与求值分派不一致。</summary>
+    private static DebugEvalResult NoPathResolver(PathNode path)
+        => throw new ExpressionEvaluationException($"内部错误：表达式含路径节点 {path.Root} 但未投泵求值。");
+
+    private static bool ContainsPath(ExpressionNode node) => node switch
+    {
+        PathNode => true,
+        NotNode not => ContainsPath(not.Operand),
+        CompareNode compare => ContainsPath(compare.Left) || ContainsPath(compare.Right),
+        _ => false,
+    };
 
     /// <summary>
     /// 同步求值核（P7 抽取，P6/P7 共用一份字面量/`!`/比较逻辑）：<paramref name="resolvePath"/> 提供 PathNode
-    /// 的取值——泵内求值=引擎 ReadPathValue 直读（完全同步）；外部门面=投泵阻塞等待。
+    /// 的取值——泵内求值=引擎 ReadPathValue 直读（完全同步）；外部求值=引擎一次投泵、泵线程内同样直读。
     /// resolvePath 须在当前线程同步返回（不得再入命令泵）。
     /// </summary>
     public static DebugEvalResult EvaluateCore(ExpressionNode node, Func<PathNode, DebugEvalResult> resolvePath)

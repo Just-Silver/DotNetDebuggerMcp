@@ -10,7 +10,8 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.9.0" />
-    <PackageReference Include="ModelContextProtocol" Version="2.2.0" />
+    <PackageReference Include="System.Drawing.Common" Version="10.0.12" />
+    <PackageReference Include="ModelContextProtocol" Version="2.4.1" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.0">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -21,7 +22,9 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\DotNetDebuggerMcp\DotNetDebuggerMcp.csproj" />
     <ProjectReference Include="..\..\src\DotNetDebugger.Decompiler\DotNetDebugger.Decompiler.csproj" />
-    <ProjectReference Include="..\..\src\SharpSight.UiAutomation\SharpSight.UiAutomation.csproj" />
+    <!-- SDK 合同宿主只构建、不引用：合同测试以独立进程经 stdio 验证 SDK 原生契约。 -->
+    <ProjectReference Include="..\Fixtures\SdkContractHost\SdkContractHost.csproj" ReferenceOutputAssembly="false" />
+    <Compile Include="..\Shared\BindingFixtureProvenance.cs" Link="Shared\BindingFixtureProvenance.cs" />
   </ItemGroup>
 
 </Project>

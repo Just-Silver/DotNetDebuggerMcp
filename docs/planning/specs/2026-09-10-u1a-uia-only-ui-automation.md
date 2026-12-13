@@ -1,5 +1,7 @@
 # Spec · U1A UI 自动化全 UIA 化（弃用一切物理输入）
 
+> **已被 D35 取代（2026-12-07）**：外部 UIA / FlaUI / 物理输入 / `SharpSight.UiAutomation` 方案不再实施，WPF/Avalonia 统一走进程内运行时 Agent。本文仅保留为历史记录。
+>
 > 状态：**已立项/冻结**（2026-09-10 用户拍板）。
 > 替代关系：**取代** `2026-09-08-u1-ui-automation.md` 中「`ui_invoke(action=click/rightClick/doubleClick)` + `ui_scroll`（物理滚轮）四件套」的工具面部分；U1 的连接/语义标注/无视觉清单等设计继续有效。U1 spec 正文保留，加 Superseded 标注（见 §14）。
 > 关联：宿主 TODO U1 条目；`debug_verify`（V1）步骤模型扩展；FlaUI 5.0 引用姿势沿用 U1（`PackageDownload`+`HintPath`，宿主保持 net10.0）。

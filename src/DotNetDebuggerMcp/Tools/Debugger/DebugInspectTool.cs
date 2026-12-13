@@ -1,5 +1,7 @@
 using DotNetDebugger.Engine.Models;
+using DotNetDebugger.Session;
 using DotNetDebuggerMcp.Services;
+using DotNetDebuggerMcp.RuntimeHistory;
 using ModelContextProtocol.Server;
 
 using System.ComponentModel;
@@ -23,21 +25,23 @@ public static class DebugInspectTool
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>调用栈 + 变量文本或错误提示。</returns>
     [McpServerTool]
-    [Description("一次读取停点现场：调用栈 + 当前帧变量（合并原两次调用，避免连调）。缺省读最近停点线程；threadId 指定读该线程；all=true 或初始冻结态列全部托管线程的栈（死锁/卡死排查）。names 为变量名白名单（逗号分隔，忽略大小写，空=全量；命中对象照常逐字段脱敏）；异常停点可用 $exception 查看异常对象。停在 async 状态机帧读不到栈时改用 debug_breakpoint(action=set) typeName+line。")]
+    [Description("一次读取停点现场：调用栈 + 当前帧变量。缺省读最近停点线程；threadId 指定线程；all=true 或初始冻结态列全部托管线程的栈。names 为变量名白名单（逗号分隔，忽略大小写，空=全量）；异常停点可用 $exception 查看异常对象。停在 async 状态机帧读不到栈时改用 debug_breakpoint(action=set) typeName+line。")]
     public static async Task<string> DebugFrame(
         [Description("线程 id；缺省 0 = 用最近停点线程。")] int threadId = 0,
         [Description("列出全部托管线程的调用栈（默认 false=只读单线程；初始冻结态自动启用）。")] bool all = false,
         [Description("变量名白名单（逗号分隔，忽略大小写，默认空=全量）。")] string names = "",
         CancellationToken cancellationToken = default)
     {
-        var stack = await DebugStack(threadId, all, cancellationToken);
+        if (!TryRequireReadable(out var active, out var error)) return error;
 
-        // 变量只在该线程处于停点时可读；初始冻结态/运行中只给栈（避免把「读不到变量」当错误噪音）
-        var active = DebugSessionService.Manager.Active;
-        if (active is null || active.Buffer.CurrentState != DebugSessionState.Stopped)
-            return stack + Environment.NewLine + "变量：当前非停点状态（初始冻结态/运行中）——运行至断点后再读。";
+        var stop = active.Buffer.LastStop;
+        var tid = threadId > 0 ? threadId : active.Buffer.StoppedThreadId;
+        var stack = await ReadStackAsync(active, tid, all, cancellationToken);
+        if (active.Buffer.CurrentState != DebugSessionState.Stopped || !ReferenceEquals(active.Buffer.LastStop, stop)
+            || !ReferenceEquals(DebugSessionService.Manager.Active, active))
+            return stack + Environment.NewLine + "变量：当前停点不可读或已变化，请重新读取。";
 
-        var variables = await DebugVariables(threadId, names, cancellationToken);
+        var variables = await ReadVariablesAsync(active, tid, names, cancellationToken);
         return stack + Environment.NewLine + variables;
     }
 
@@ -50,14 +54,16 @@ public static class DebugInspectTool
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>调用栈文本或错误提示。</returns>
     [Description("读取调用栈（进程需停在断点/异常/单步，或处于 attach/launch 后的初始冻结态）。每帧输出 类型.方法 [token]（解析失败降级为 模块!token+ILoffset）。缺省读最近停点线程；threadId 指定时读该线程；all=true 或进程处于初始冻结态（无停点线程）时列出全部托管线程的栈（死锁/卡死排查）。停在编译器生成的 async 状态机帧时可能读不到栈（返回空栈提示）——此时改用 debug_breakpoint(action=set) typeName+line 断还原源码的 await 行。")]
-    internal static async Task<string> DebugStack(
+    internal static Task<string> DebugStack(
         [Description("线程 id；缺省 0 = 用最近停点线程（初始冻结态下无此线程则列全部线程）。")] int threadId = 0,
         [Description("列出全部托管线程的调用栈（默认 false=只读单线程；初始冻结态自动启用）。死锁/卡死排查用。")] bool all = false,
         CancellationToken cancellationToken = default)
-    {
-        if (!TryRequireReadable(out var active, out var error)) return error;
+        => TryRequireReadable(out var active, out var error)
+            ? ReadStackAsync(active, threadId > 0 ? threadId : active.Buffer.StoppedThreadId, all, cancellationToken)
+            : Task.FromResult(error);
 
-        var tid = threadId > 0 ? threadId : active.Buffer.StoppedThreadId;
+    private static async Task<string> ReadStackAsync(ActiveDebugSession active, int tid, bool all, CancellationToken cancellationToken)
+    {
         // 冻结态（Attaching/Launching/None）或显式 all 时：无单一停点线程，列全部线程
         var listAll = all || tid <= 0;
         try
@@ -65,10 +71,12 @@ public static class DebugInspectTool
             if (listAll) return await RenderAllThreadsAsync(active, cancellationToken);
 
             var frames = await active.Session.GetStackFramesAsync(tid, cancellationToken);
+            RuntimeEvidence.RecordClr(active, "clr-stack", tid.ToString(System.Globalization.CultureInfo.InvariantCulture), frames);
             if (frames.Count == 0) return "调用栈为空（可能停在非托管/无 IL 帧处；async 状态机帧亦常见）。";
             DebugSessionService.Manager.Actions.Log("debug_stack", $"thread={tid}", $"{frames.Count} 帧");
             return $"调用栈（thread={tid}，{frames.Count} 帧）:{Environment.NewLine}{string.Join(Environment.NewLine, frames.Select(RenderFrame))}";
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             return $"读调用栈失败：{ex.Message}";
@@ -79,13 +87,19 @@ public static class DebugInspectTool
     private static async Task<string> RenderAllThreadsAsync(DotNetDebugger.Session.ActiveDebugSession active, CancellationToken ct)
     {
         var threads = await active.Session.GetThreadsAsync(ct);
+        RuntimeEvidence.RecordClr(active, "clr-threads", null, threads);
         if (threads.Count == 0) return "未读到托管线程（进程可能未就绪或已退出）。";
         var sb = new StringBuilder($"调用栈（全部线程，共 {threads.Count} 个）:");
         var total = 0;
         foreach (var t in threads)
         {
             IReadOnlyList<DotNetDebugger.Engine.Models.DebugStackFrame> frames;
-            try { frames = await active.Session.GetStackFramesAsync(t.ThreadId, ct); }
+            try
+            {
+                frames = await active.Session.GetStackFramesAsync(t.ThreadId, ct);
+                RuntimeEvidence.RecordClr(active, "clr-stack", t.ThreadId.ToString(System.Globalization.CultureInfo.InvariantCulture), frames);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { frames = []; }
             sb.AppendLine().Append($"  thread {t.ThreadId}（{frames.Count} 帧）");
             if (frames.Count == 0) sb.Append("    （该线程无 IL 帧/不可读）");
@@ -124,10 +138,12 @@ public static class DebugInspectTool
         try
         {
             var threads = await active.Session.GetThreadsAsync(cancellationToken);
+            RuntimeEvidence.RecordClr(active, "clr-threads", null, threads);
             var lines = threads.Select(t => $"  thread {t.ThreadId}").ToList();
             DebugSessionService.Manager.Actions.Log("debug_threads", "", $"{threads.Count} 线程");
             return $"托管线程（{threads.Count}）:{Environment.NewLine}{string.Join(Environment.NewLine, lines)}";
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             return $"读线程列表失败：{ex.Message}";
@@ -143,14 +159,17 @@ public static class DebugInspectTool
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>变量文本或错误提示。</returns>
     [Description("读取栈顶帧的局部变量与参数（进程需停）；异常停点额外返回 $exception 节（当前异常对象：类型/Message/一级字段）。")]
-    internal static async Task<string> DebugVariables(
+    internal static Task<string> DebugVariables(
         [Description("线程 id；缺省 0 = 用最近停点线程。")] int threadId = 0,
         [Description("按名白名单（逗号分隔，空=全量）。精确忽略大小写匹配 局部/参数名（无符号名用 slotN）与 $exception；最多 50 项；未知名会在返回中列出可用名。")] string names = "",
         CancellationToken cancellationToken = default)
-    {
-        if (!DebugInspectTool.TryRequireStopped(out var active, out var error)) return error;
+        => TryRequireStopped(out var active, out var error)
+            ? ReadVariablesAsync(active, threadId > 0 ? threadId : active.Buffer.StoppedThreadId, names, cancellationToken)
+            : Task.FromResult(error);
 
-        var tid = threadId > 0 ? threadId : active.Buffer.StoppedThreadId;
+    private static async Task<string> ReadVariablesAsync(ActiveDebugSession active, int tid, string names,
+        CancellationToken cancellationToken)
+    {
         if (tid <= 0) return "无停点线程可读（先 debug_continue 运行至断点停下）。";
 
         var requested = SplitNames(names);
@@ -160,15 +179,16 @@ public static class DebugInspectTool
         try
         {
             var vars = await active.Session.GetVariablesAsync(tid, cancellationToken);
-            var (lines, hits, redacted) = BuildVariablesLines(vars, requested);
+            RuntimeEvidence.RecordClr(active, "clr-variables", tid.ToString(System.Globalization.CultureInfo.InvariantCulture), vars);
+            var (lines, hits) = BuildVariablesLines(vars, requested);
             var detail = requested is not null ? $"thread={tid}，names={requested.Count}" : $"thread={tid}";
             DebugSessionService.Manager.Actions.Log("debug_variables", detail, "ok");
             var header = $"局部变量/参数（thread={tid}";
             if (requested is not null) header += $"，白名单 {requested.Count} 项 → 命中 {hits} 项";
-            if (redacted > 0) header += $"，{redacted} 个值{SensitiveValueRedactor.Notice}";
             header += "）";
             return $"{header}:{Environment.NewLine}{string.Join(Environment.NewLine, lines)}";
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             return $"读变量失败：{ex.Message}";
@@ -205,31 +225,24 @@ public static class DebugInspectTool
     }
 
     /// <summary>
-    /// DB2 渲染层：requested null=现状全量渲染；否则按名白名单——每作用域独立匹配展示名（同名跨作用域都返回），
-    /// 只渲染命中项（脱敏计数只覆盖可见命中，与 DB1「只计可见」语义一致）；未知名（不在任何作用域顶层展示名中）
-    /// 追加零值反馈行（附当前帧可用名清单，不含值）。返回（渲染行、白名单命中数、脱敏值计数）。
+    /// 同名变量可以出现在多个作用域。白名单返回所有命中，并用当前帧名称解释未命中的条目。
     /// </summary>
-    internal static (List<string> Lines, int Hits, int Redacted) BuildVariablesLines(
+    internal static (List<string> Lines, int Hits) BuildVariablesLines(
         IReadOnlyDictionary<string, IReadOnlyList<DotNetDebugger.Engine.Models.DebugVariable>> vars,
         List<string>? requested)
     {
         var lines = new List<string>();
         var hits = 0;
-        var redacted = 0;
 
         if (requested is null)
         {
-            // 全量模式：每节头 + 全量单次递归渲染（渲染同时产出脱敏计数）
             foreach (var (scope, list) in vars)
             {
                 lines.Add($"[{scope}]");
                 foreach (var v in list)
-                {
-                    lines.Add(RenderVariable(v, depth: 1, out var hit));
-                    redacted += hit;
-                }
+                    lines.Add(RenderVariable(v, depth: 1));
             }
-            return (lines, hits, redacted);
+            return (lines, hits);
         }
 
         var available = new List<string>();                              // 各作用域顶层展示名（不含值）
@@ -247,8 +260,7 @@ public static class DebugInspectTool
             foreach (var v in wanted)
             {
                 hits++;
-                lines.Add(RenderVariable(v, depth: 1, out var hit));
-                redacted += hit;
+                lines.Add(RenderVariable(v, depth: 1));
             }
         }
 
@@ -258,27 +270,17 @@ public static class DebugInspectTool
             var namesText = available.Count > 0 ? $"当前帧可用名：{string.Join("、", available)}——" : "当前帧无可用名——";
             lines.Add($"未找到：{string.Join("、", missing)}（{namesText}白名单需精确匹配，忽略大小写）。");
         }
-        return (lines, hits, redacted);
+        return (lines, hits);
     }
 
-    /// <summary>递归渲染变量（对象/数组 children 缩进展示；引擎已按一级展开 + 截断）。debug_evaluate/debug_object 复用。
-    /// DB1：每层按变量自身名 + 值内容形态脱敏（父对象名不敏感不整体脱敏，children 逐字段行各自判定）。</summary>
+    /// <summary>递归显示引擎实际读取的变量和子项。</summary>
     internal static string RenderVariable(DotNetDebugger.Engine.Models.DebugVariable v, int depth)
-        => RenderVariable(v, depth, out _);
-
-    /// <summary>单次递归渲染并回传子树脱敏命中数（计数与占位符恒一致；debug_frame 顶部计数用）。</summary>
-    private static string RenderVariable(DotNetDebugger.Engine.Models.DebugVariable v, int depth, out int redacted)
     {
         var indent = new string(' ', depth * 2);
-        var (valueText, hit) = SensitiveValueRedactor.Redact(v.Name, v.Value.Display);
-        redacted = hit ? 1 : 0;
-        var line = $"{indent}{v.Name ?? $"slot{v.Slot}"} = {valueText}";
+        var line = $"{indent}{v.Name ?? $"slot{v.Slot}"} = {v.Value.Display}";
         if (v.Value.Children is not { } children) return line;
         foreach (var c in children)
-        {
-            line += Environment.NewLine + RenderVariable(c, depth + 1, out var childHit);
-            redacted += childHit;
-        }
+            line += Environment.NewLine + RenderVariable(c, depth + 1);
         return line;
     }
 

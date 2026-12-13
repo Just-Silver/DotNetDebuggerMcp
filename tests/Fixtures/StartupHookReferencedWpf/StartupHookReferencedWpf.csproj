@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- SH-F03：已安装当前 SharpSight.Agent.Wpf、但不调用显式初始化的真实 WPF 目标。
+       passive：仅加载 Agent 程序集；explicit / explicit-fail：主动接入（后者先占住默认管道制造 IPC 失败）。
+       不显示窗口，不抢占前台。 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>ShF03.WpfReferenced</AssemblyName>
+    <RootNamespace>ShF03.WpfReferenced</RootNamespace>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\SharpSight.Agent.Wpf\SharpSight.Agent.Wpf.csproj" />
+  </ItemGroup>
+
+</Project>

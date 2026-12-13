@@ -1,5 +1,7 @@
 # 实施计划 · U1A UI 自动化全 UIA 化（弃用物理输入）
 
+> **已被 D35 取代（2026-12-07）**：外部 UIA / FlaUI / 物理输入 / `SharpSight.UiAutomation` 方案不再实施，WPF/Avalonia 统一走进程内运行时 Agent。本文仅保留为历史记录，不得按本文实施。
+>
 > **For agentic workers:** REQUIRED SUB-SKILL: 用 superpowers:executing-plans 逐 Task 实施（或 subagent-driven-development 逐 Task 派发）。Step 用 `[ ]` 追踪。
 
 **Goal:** 把 UI 驱动 100% 收敛到 UIA 语义 pattern（不动光标/不注入输入/不抢前台/不抢前台仅必要时还原窗口）：重构 `UiAutomationService` 为聚焦组件，新增语义动词工具 `ui_action` / `ui_input` / `ui_get`，增强 `ui_find`（能力清单）/`ui_wait`（事件化），**删除** `ui_invoke`/`ui_scroll`，并让 `debug_verify` 支持 `uiAction`/`uiAssert` 步骤。

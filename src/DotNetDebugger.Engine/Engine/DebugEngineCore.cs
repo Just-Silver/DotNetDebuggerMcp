@@ -18,10 +18,15 @@ public sealed class DebugEngineCore : IAsyncDisposable
 {
     private readonly object _gate = new();
 
+    /// <summary>事件 SessionId（由 DebugSession 传入，保证与 <see cref="Session.DebugSession.SessionId"/> 一致）。
+    /// 缺省值只服务不建立会话的直接构造（单测）；生产路径必须传真实会话 id。</summary>
+    private readonly string _sessionId;
+
     /// <summary>P7：条件求值器由 Session 经构造注入（null=会话不支持条件断点）。
     /// R6：源行断点解析器由 Session 经构造注入（null=不支持 sourcePath+line 延迟断点）。</summary>
-    internal DebugEngineCore(IBreakpointConditionEvaluator? conditionEvaluator = null, ISourceLineBreakpointResolver? sourceLineResolver = null)
+    internal DebugEngineCore(string? sessionId = null, IBreakpointConditionEvaluator? conditionEvaluator = null, ISourceLineBreakpointResolver? sourceLineResolver = null)
     {
+        _sessionId = string.IsNullOrWhiteSpace(sessionId) ? "session" : sessionId;
         _conditionEvaluator = conditionEvaluator;
         _breakpoints = new BreakpointManager(sourceLineResolver);
     }
@@ -33,7 +38,18 @@ public sealed class DebugEngineCore : IAsyncDisposable
     private Thread? _thread;
     private Exception? _startupError;
     private volatile bool _started;
-    private volatile bool _disposed;
+    /// <summary>目标 pid（引导/CreateProcess 时记录）：退出竞态中 ICorDebug 无法给结论时，用 OS 存活作客观证据。</summary>
+    private volatile int _processId;
+    /// <summary>DisposeAsync 幂等闸（Interlocked）：并发/重复释放只执行一次收口。</summary>
+    private int _disposeStarted;
+    /// <summary>已请求停止命令泵：此后拒绝新命令，泵退出循环并由 MTA 线程完成资源释放。</summary>
+    private volatile bool _pumpStopRequested;
+    /// <summary>命令泵已进入执行循环（引导成功后置位；用于释放路径判断能否复用泵内 detach）。</summary>
+    private volatile bool _pumpRunning;
+    /// <summary>命令泵线程退出信号（引导失败、正常停止都会置位；绝不 Join 阻塞调用线程）。</summary>
+    private readonly TaskCompletionSource _pumpExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    /// <summary>成功 detach 过（DisconnectAsync 或释放兜底）：已有 ExitProcess/Detach 前置，才允许 ICorDebug.Terminate。</summary>
+    private volatile bool _detached;
     /// <summary>目标进程已退出（ExitProcess 回调置位）：detach 对已退出进程失败属预期，不报错。</summary>
     private volatile bool _processExited;
 
@@ -48,12 +64,136 @@ public sealed class DebugEngineCore : IAsyncDisposable
     // P7 条件断点：Session 注入的求值器（依赖倒置，见 IBreakpointConditionEvaluator；null=不支持条件断点）
     private readonly IBreakpointConditionEvaluator? _conditionEvaluator;
 
-    /// <summary>停点状态：最近停住的线程（断点/步/异常命中时由回调记录）。</summary>
+    /// <summary>
+    /// 停点状态：最近停住的线程（断点/步/异常命中时由回调记录）。
+    /// </summary>
     private volatile int _stoppedThreadId = -1;
 
-    private readonly Channel<(Func<Task> Body, TaskCompletionSource Completion)> _commandChannel
-        = Channel.CreateUnbounded<(Func<Task>, TaskCompletionSource)>(
+    /// <summary>
+    /// 停点纪元（单调，仅命令泵线程写）：每次进停点 / 离开停点都 +1。写值命令在投递时携带该值，
+    /// 泵内执行时比对——命令排在 continue/单步之后时进程可能已停在另一处（甚至同方法同名变量），
+    /// 不比对就会把旧停点的写落到新停点目标且事后无法撤回（0 = 尚无停点）。
+    /// </summary>
+    private long _stopSerial;
+
+    /// <summary>当前停点纪元（写值命令采集基线；首停点前为 0）。</summary>
+    internal long StopSerial => Interlocked.Read(ref _stopSerial);
+
+    /// <summary>
+    /// 进程是否正停在**引擎已发布**的停点上（断点/步/异常）。与「TryIsRunning 报未运行」不同：
+    /// Continue 后的短暂未同步窗口也会报未运行，但那里没有停点语义时不应阻止 detach。
+    /// </summary>
+    private volatile bool _atPublishedStop;
+
+    /// <summary>进入新停点（仅命令泵线程调）：纪元 +1，记录停住线程。所有停点发布都必须走这里。</summary>
+    private void EnterStop(int threadId)
+    {
+        _stoppedThreadId = threadId;
+        _atPublishedStop = true;
+        Interlocked.Increment(ref _stopSerial);
+    }
+
+    /// <summary>
+    /// 离开停点（仅命令泵线程调）：纪元 +1 使旧停点采集的写值命令失效。
+    /// 继续/单步/终止/断开都必须调用——否则「continue 后重停到同名变量帧」仍会接受旧写。
+    /// </summary>
+    private void LeaveStop()
+    {
+        _stoppedThreadId = -1;
+        _atPublishedStop = false;
+        Interlocked.Increment(ref _stopSerial);
+    }
+
+    private readonly Channel<PendingCommand> _commandChannel
+        = Channel.CreateUnbounded<PendingCommand>(
             new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+
+    /// <summary>
+    /// 队列中的一条命令：Pending → Started（泵出队）或 Terminal（取消/引擎停止，未执行）。
+    /// 取消与出队用 CAS 竞争，只有一方生效——保证「未开始的可取消且绝不执行」「已开始的不会被伪报未执行」。
+    /// </summary>
+    internal sealed class PendingCommand
+    {
+        private const int StatePending = 0;
+        private const int StateStarted = 1;
+        private const int StateTerminal = 2;
+
+        private int _state;
+        private int _registrationDisposed;
+        private CancellationTokenRegistration _registration;
+
+        public PendingCommand(Func<Task> body) => Body = body;
+
+        public Func<Task> Body { get; }
+        public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>泵出队：只有仍处于 Pending 才能开始执行；已被取消则返回 false（跳过，不执行）。</summary>
+        public bool TryStart()
+            => Interlocked.CompareExchange(ref _state, StateStarted, StatePending) == StatePending;
+
+        /// <summary>取消回调：只有仍处于 Pending 才能取消并报「未执行」；已在执行则无效。</summary>
+        public bool TryCancelBeforeStart(CancellationToken ct)
+        {
+            if (Interlocked.CompareExchange(ref _state, StateTerminal, StatePending) != StatePending) return false;
+            Completion.TrySetException(new DebugCommandCanceledException(ct));
+            return true;
+        }
+
+        /// <summary>引擎停止/泵退出：未开始的命令显式失败（与取消同样不执行）。</summary>
+        public bool TryFailBeforeStart(Exception error)
+        {
+            if (Interlocked.CompareExchange(ref _state, StateTerminal, StatePending) != StatePending) return false;
+            Completion.TrySetException(error);
+            return true;
+        }
+
+        /// <summary>
+        /// 登记取消回调。注册与释放可能并发（泵已出队并执行完、DisposeRegistration 已跑过，投递线程才拿到
+        /// registration 并赋值），故赋值前/后各复查一次：命令已终结或注册已释放过，就地释放本次注册——
+        /// 否则这次注册永不释放（闭包会拖住命令对象直到令牌回收）。
+        /// </summary>
+        public void SetRegistration(CancellationTokenRegistration registration)
+        {
+            if (Completion.Task.IsCompleted || Volatile.Read(ref _registrationDisposed) != 0)
+            {
+                RejectLateRegistration(registration);
+                return;
+            }
+
+            _registration = registration;
+            if (Completion.Task.IsCompleted || Volatile.Read(ref _registrationDisposed) != 0)
+                RejectLateRegistration(registration);
+        }
+
+        /// <summary>迟到的注册就地释放（泵的释放动作已发生过，不能再指望它）。</summary>
+        private static void RejectLateRegistration(CancellationTokenRegistration registration)
+        {
+            Interlocked.Increment(ref LateRegistrationDisposalsForTest);
+            registration.Dispose();
+        }
+
+        /// <summary>「注册迟到」被补释放的累计次数（仅单测观测用；生产路径无副作用）。</summary>
+        internal static int LateRegistrationDisposalsForTest;
+
+        /// <summary>释放取消回调（幂等：泵线程与投递线程都可能走到，只释放一次）。</summary>
+        public void DisposeRegistration()
+        {
+            if (Interlocked.Exchange(ref _registrationDisposed, 1) != 0) return;
+            Interlocked.Increment(ref RegistrationDisposalsForTest);
+            _registration.Dispose();
+        }
+
+        /// <summary>取消注册被释放的次数（仅单测观测用）。</summary>
+        internal static int RegistrationDisposalsForTest;
+
+    }
+
+    /// <summary>单测观测面：命令取消注册的生命周期计数（生产代码不读）。</summary>
+    internal static class PendingCommandProbe
+    {
+        public static int LateDisposals => PendingCommand.LateRegistrationDisposalsForTest;
+        public static int Disposals => PendingCommand.RegistrationDisposalsForTest;
+    }
 
     // 回调入队 Channel：回调线程只入队，命令泵线程消费处理（单线程模型，避免并发 Continue）
     private readonly Channel<CorDebugManagedCallbackEventArgs> _eventChannel
@@ -88,6 +228,9 @@ public sealed class DebugEngineCore : IAsyncDisposable
             try
             {
                 work();
+                // 引导期间已被释放：不进入命令泵，让启动方拿到确定性失败（而不是一个命令永不执行的空会话）。
+                if (_pumpStopRequested) throw new ObjectDisposedException(nameof(DebugEngineCore));
+                _pumpRunning = true;
                 _started = true;
                 started.TrySetResult();
                 RunCommandPump(); // 引导成功后本线程转命令泵，直到 dispose
@@ -96,6 +239,18 @@ public sealed class DebugEngineCore : IAsyncDisposable
             {
                 _startupError = ex;
                 started.TrySetException(ex);
+            }
+            finally
+            {
+                _pumpRunning = false;
+                // 泵已退出：一并关闭命令入口，杜绝「退出窗口内新投递写进无人读取的队列」。
+                _pumpStopRequested = true;
+                _commandChannel.Writer.TryComplete();
+                // 单线程纪律的唯一收口点：所有 ICorDebug 释放（Terminate）与排队命令失败都在 MTA 线程完成。
+                FailPendingCommands();
+                ReleaseDebugObjectsOnPumpThread();
+                _outbound.Writer.TryComplete();
+                _pumpExited.TrySetResult();
             }
         });
         _thread.IsBackground = true;
@@ -107,7 +262,11 @@ public sealed class DebugEngineCore : IAsyncDisposable
     }
 
     /// <summary>内部：CreateProcess 回调时记录进程对象（供 Continue/读线程用）。</summary>
-    internal void SetProcess(CorDebugProcess process) => _process = process;
+    internal void SetProcess(CorDebugProcess process)
+    {
+        _process = process;
+        try { _processId = process.Id; } catch { /* 对象已退出：保留引导期记录 */ }
+    }
 
     /// <summary>内部：ExitProcess 回调时标记目标已退出（detach 失败按预期处理）。</summary>
     internal void MarkProcessExited() => _processExited = true;
@@ -119,6 +278,7 @@ public sealed class DebugEngineCore : IAsyncDisposable
         _handler = new CallbackHandler(this, _callback, _breakpoints);
         var result = bootstrap(_dbgshim);
         _corDebug = result.CorDebug;
+        _processId = result.ProcessId;
         // 泵尚未启动：先同步处理已入队事件直到 _process 就绪（CreateProcess 回调）——最多等 3s
         var procDeadline = DateTime.UtcNow.AddSeconds(3);
         while (_process is null && DateTime.UtcNow < procDeadline)
@@ -168,7 +328,7 @@ public sealed class DebugEngineCore : IAsyncDisposable
     {
         try
         {
-            while (!_disposed)
+            while (!_pumpStopRequested)
             {
                 var didWork = false;
                 // 1. 先处理已排队事件（停点事件在此停住进程并发布）
@@ -180,23 +340,86 @@ public sealed class DebugEngineCore : IAsyncDisposable
                 // 2. 执行一个命令（Continue/断点/单步/读状态）
                 if (_commandChannel.Reader.TryRead(out var cmd))
                 {
-                    try { cmd.Item1().GetAwaiter().GetResult(); cmd.Item2.TrySetResult(); }
-                    catch (Exception ex) { cmd.Item2.TrySetException(ex); }
                     didWork = true;
+                    try
+                    {
+                        // 出队时已被取消/失败（未开始）→ 跳过，绝不执行其副作用。
+                        if (cmd.TryStart())
+                        {
+                            try { cmd.Body().GetAwaiter().GetResult(); cmd.Completion.TrySetResult(); }
+                            catch (Exception ex) { cmd.Completion.TrySetException(ex); }
+                        }
+                    }
+                    finally
+                    {
+                        cmd.DisposeRegistration();
+                    }
                 }
                 if (!didWork) Thread.Sleep(5); // 都空闲：短暂等待
             }
         }
-        catch { /* dispose 时退出 */ }
+        catch { /* 立即释放/异常退出：资源清理由线程 finally 统一完成 */ }
     }
+
+    /// <summary>
+    /// 单测缝：延迟「取消注册的赋值」——先让 <paramref name="gate"/> 决定何时真正 Register。
+    /// 生产为 null。用于确定性复现「泵已执行并释放注册、投递线程才赋值」的竞态。
+    /// </summary>
+    internal Action<PendingCommand, Action>? RegistrationDelayForTest { get; set; }
 
     private Task PostAsync(Func<Task> body, CancellationToken ct = default)
     {
-        if (_disposed) return Task.FromException(new ObjectDisposedException(nameof(DebugEngineCore)));
-        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _commandChannel.Writer.TryWrite((body, completion));
-        return completion.Task.WaitAsync(ct);
+        // 已取消 → 从未入队；排队中取消 → 取消回调与泵出队用 CAS 二选一（未开始则不执行）。
+        // 已开始执行后取消不再生效：调用方等待真实结果，不会伪报「未执行」。
+        if (ct.IsCancellationRequested)
+            return Task.FromException(new DebugCommandCanceledException(ct));
+
+        var command = new PendingCommand(body);
+        // 先判停止标志再写：与 DisposeAsync 的「置标志 → TryComplete」配合——
+        // 置标志后的投递直接失败；此前写入的命令要么被泵执行，要么在泵退出时被 FailPendingCommands
+        // 显式失败。绝不允许命令留在无人读取的 Channel 里让等待方悬挂。
+        if (_pumpStopRequested || !_commandChannel.Writer.TryWrite(command))
+        {
+            command.TryFailBeforeStart(new ObjectDisposedException(nameof(DebugEngineCore), "调试引擎已停止，命令未执行。"));
+            return command.Completion.Task;
+        }
+        if (ct.CanBeCanceled)
+            RegisterCancellation(command, ct);
+        return command.Completion.Task;
     }
+
+    /// <summary>
+    /// 登记取消回调；<see cref="RegistrationDelayForTest"/> 非 null 时把「Register 返回 + 赋值」推迟到 gate
+    /// 指定时刻（确定性复现「泵已执行并释放注册、投递线程才赋值」的竞态）。
+    /// </summary>
+    private void RegisterCancellation(PendingCommand command, CancellationToken ct)
+    {
+        if (RegistrationDelayForTest is { } gate)
+        {
+            var registration = default(CancellationTokenRegistration);
+            gate(command, () => registration = ct.Register(() => command.TryCancelBeforeStart(ct)));
+            command.SetRegistration(registration);
+            return;
+        }
+        command.SetRegistration(ct.Register(() => command.TryCancelBeforeStart(ct)));
+    }
+
+    /// <summary>泵退出/未启动时把仍排队的命令显式失败（只有泵线程或从未启动的调用线程会走到这里）。</summary>
+    private void FailPendingCommands()
+    {
+        var ex = new ObjectDisposedException(nameof(DebugEngineCore), "调试引擎已释放，排队命令未执行。");
+        while (_commandChannel.Reader.TryRead(out var cmd))
+        {
+            cmd.TryFailBeforeStart(ex);
+            cmd.DisposeRegistration();
+        }
+    }
+
+    /// <summary>
+    /// 单测专用：直接投递一条命令（生产代码不调用）。用于构造「泵被一条命令阻塞 + 另一条命令排队 + 并发释放」
+    /// 的可控关闭竞态，验证排队命令必然执行或显式失败，绝不悬挂。
+    /// </summary>
+    internal Task PostForTestAsync(Func<Task> body, CancellationToken ct = default) => PostAsync(body, ct);
 
     // ---- 公开命令（DebugSession 调） ----
 
@@ -210,7 +433,7 @@ public sealed class DebugEngineCore : IAsyncDisposable
         => PostAsync(() =>
         {
             _handler?.ReleaseInitialHold(); // 清停点挂起，允许 OnAnyEvent 对后续排队事件继续 Continue
-            _stoppedThreadId = -1;
+            LeaveStop();
             // attach 窗口竞速自愈（见 SyncLoadedModules 注释）：有未绑定断点时，趁进程仍冻结补扫模块并补绑
             if (_breakpoints.Breakpoints.Any(b => !b.IsBound))
             {
@@ -218,22 +441,30 @@ public sealed class DebugEngineCore : IAsyncDisposable
                 if (rebound > 0) PublishBreakpointsChanged();
             }
             if (_process is not null)
-            {
-                const int maxContinues = 100;
-                for (var i = 0; i < maxContinues; i++)
-                {
-                    var hr = _process.TryIsRunning(out var running);
-                    if (hr == HRESULT.S_OK && running) break; // 进程已在运行
-                    try { _process.Continue(false); }
-                    catch (Exception ex) when (ex.Message.Contains("SUPERFLOUS_CONTINUE", StringComparison.OrdinalIgnoreCase))
-                    {
-                        break; // 已在运行
-                    }
-                }
-            }
+                ContinueLoop();
             PublishState(DebugSessionState.Running, "continued");
             return Task.CompletedTask;
         }, ct);
+
+    /// <summary>
+    /// 循环 Continue 直到进程真正运行（stop-counter 语义见 <see cref="ContinueAsync"/>）。仅命令泵线程调用；
+    /// 断开路径在同一泵命令内复用它来离开停点——拆成两条命令会被中间排空的事件再次停住。
+    /// </summary>
+    private void ContinueLoop()
+    {
+        if (_process is null) return;
+        const int maxContinues = 100;
+        for (var i = 0; i < maxContinues; i++)
+        {
+            var hr = _process.TryIsRunning(out var running);
+            if (hr == HRESULT.S_OK && running) break; // 进程已在运行
+            try { _process.Continue(false); }
+            catch (Exception ex) when (ex.Message.Contains("SUPERFLOUS_CONTINUE", StringComparison.OrdinalIgnoreCase))
+            {
+                break; // 已在运行
+            }
+        }
+    }
 
     /// <summary>
     /// 安全 Continue：容忍 CORDBG_E_SUPERFLOUS_CONTINUE（注意微软拼写 SUPERFLOUS 少一 U；进程已在运行态时
@@ -250,27 +481,62 @@ public sealed class DebugEngineCore : IAsyncDisposable
     }
 
     /// <summary>
+    /// 单测缝：断开时在 detach 前强制把进程停住**并标记为已发布停点**（模拟「窗口内异常/断点把进程截停」）。
+    /// 生产为 0。只 Stop 不发布会话并不知道存在停点，与真实场景不符。
+    /// </summary>
+    internal int ForceStopBeforeDetachForTest { get; set; }
+
+    /// <summary>
     /// 断开调试（detach）。detach 失败**如实上报**（含警告日志 + 抛出），不再静默吞掉——
     /// 静默会让「已断开」成为谎报、目标仍被残留附加、后续 attach 恒失败。
     /// <para><b>序：恢复运行 → 清断点 → detach</b>（实测约束，2026-10-15）：停点态 detach 会触发运行时 fail-fast
-    /// 打死目标（0xC0000409）；停点态或有未决断点时 detach 报 <c>CORDBG_E_DETACH_FAILED_OUTSTANDING_BREAKPOINTS</c> /
-    /// <c>CORDBG_E_PROCESS_NOT_SYNCHRONIZED</c>。只有「运行态且无断点」detach 才成功且目标继续正常运行（与 detach 语义一致）。</para>
+    /// 打死目标（0xC0000409）。先离开原停点并清除断点，再为 detach 建立所需的 CLR 同步状态。
+    /// 成功断开后目标继续运行。</para>
     /// </summary>
     public async Task DisconnectAsync(CancellationToken ct = default)
     {
         // 分多条泵命令（每条一次泵迭代）：Continue 需泵处理完排队事件才真正进入运行态；
-        // 停点态 detach 会打死目标（0xC0000409）、有断点/未停都会失败（实证）。
-        // 有效序：Continue → 清断点 → Stop → Detach（Stop 满足 detach 的 synchronized 要求）。
+        // 停点态 detach 会打死目标、有断点/未停都会失败（实证）。
+        // 有效序：清异常过滤 + 清断点 → Continue → Stop+Detach（Stop 满足 detach 的 synchronized 要求）。
+        // 先清过滤/断点：断开窗口内新命中（异常或断点）会把进程重新停住，使 detach 命令处于停态。
+        // 若 detach 命令到达时仍停在停点（窗口内又被截停），按「停态不裸 detach」拒绝并在本循环重试：
+        // 重试会重新走「清过滤/断点 → Continue」，让目标真正离开停点再 detach。
         try
         {
-            await ContinueAsync(ct).ConfigureAwait(false);
-            await PostAsync(() => { _breakpoints.Clear(); return Task.CompletedTask; }, ct).ConfigureAwait(false);
-            await PostAsync(() => { SafeStop(); return Task.CompletedTask; }, ct).ConfigureAwait(false);
-            await PostAsync(() => { _process?.Detach(); return Task.CompletedTask; }, ct).ConfigureAwait(false);
+            for (var attempt = 1; ; attempt++)
+            {
+                await PostAsync(() => { _handler?.SetExceptionFilter(null); _breakpoints.Clear(); return Task.CompletedTask; }, ct)
+                    .ConfigureAwait(false);
+                await ContinueAsync(ct).ConfigureAwait(false);
+
+                var result = await PostAsyncResult(() =>
+                {
+                    _handler?.SetExceptionFilter(null);
+                    _breakpoints.Clear();
+                    if (ForceStopBeforeDetachForTest > 0)
+                    {
+                        // 单测缝：模拟窗口内被异常/断点截停（进程停住且该停点已被引擎发布）。
+                        ForceStopBeforeDetachForTest--;
+                        if (_process is not null && _process.TryIsRunning(out var r) == HRESULT.S_OK && r)
+                            _process.TryStop(0);
+                        EnterStop(_stoppedThreadId > 0 ? _stoppedThreadId : 1);
+                    }
+                    return DetachFromPump();
+                }, ct).ConfigureAwait(false);
+
+                if (result != DetachAttemptResult.StillStopped) break;
+                if (attempt >= MaxDetachAttempts)
+                    throw new InvalidOperationException(
+                        "断开未确认：进程仍在停点且未能进入运行态，已按「停态不裸 detach（会打死目标）」跳过 detach，"
+                        + "目标仍被附加；请重试 disconnect，或 debug_session(action=reset) 后再试。");
+            }
         }
-        catch (Exception) when (_processExited)
+        catch (OperationCanceledException) { throw; } // 取消语义原样上抛（类型化「未执行」，不包装）
+        catch (Exception ex) when (_processExited || IsProcessGone(ex.Message) || !IsTargetProcessAlive())
         {
-            // 目标已退出：detach 失败属预期，不报错（区别于「仍被附加」的真失败）
+            // 目标已退出（ExitProcess 回调可能仍在队列、标志尚未置位）：无可断开对象，不报错。
+            MarkProcessExited();
+            Log("info", $"断开时目标进程已退出（{ex.Message}），无需 detach。");
         }
         catch (Exception ex)
         {
@@ -278,9 +544,109 @@ public sealed class DebugEngineCore : IAsyncDisposable
             throw new InvalidOperationException(
                 $"断开调试失败：{ex.Message}（目标进程可能仍被附加；若为外部调试器残留，需重启目标恢复）。", ex);
         }
-        _stoppedThreadId = -1;
+        _detached = true;
+        LeaveStop();
         PublishState(DebugSessionState.Detached, "detached");
     }
+
+    /// <summary>断开时「仍被截停 → 重新走完整断开序」的最大次数（防持续抛异常的目标无限循环）。</summary>
+    private const int MaxDetachAttempts = 3;
+
+    /// <summary>
+    /// 泵内 detach：coreclr <c>CordbProcess::Detach</c> 要求 synchronized（<c>ATT_REQUIRE_SYNCED_OR_NONINIT_MAY_FAIL</c>），
+    /// 故先 <c>Stop</c>。**停态裸 detach 会 fail-fast 打死目标**（与释放兜底同一实证），所以本方法只接受
+    /// 「运行态 → Stop → Detach」；进来时仍停在停点则返回 <see cref="DetachAttemptResult.StillStopped"/>，由
+    /// <see cref="DisconnectAsync"/> 重新走「清过滤/断点 → Continue」再试——不在此处继续/Stop 连做
+    /// （Continue 紧接 Stop 同样会让目标 fail-fast，实测）。
+    /// <para>**目标可能在停住前/停住瞬间自然退出**（毫秒级目标；Stop 返回 TERMINATED/E_ACCESSDENIED、
+    /// Detach 返回 NOT_SYNCHRONIZED，而 ExitProcess 回调尚未被命令泵派发）——此时用 ICorDebug 确证或 OS 存活证据判定
+    /// 「已退出、无可断开对象」，不谎报断开失败；目标仍存活的真失败如实抛出。</para>
+    /// </summary>
+    internal DetachAttemptResult DetachFromPump()
+    {
+        if (_process is null) return DetachAttemptResult.Detached;
+
+        var stateHr = _process.TryIsRunning(out var running);
+        if (IsProcessGone(stateHr))
+        {
+            MarkProcessExited();
+            SafeLog("info", "目标进程已退出（ICorDebug 确证），无需 detach。");
+            return DetachAttemptResult.ProcessGone;
+        }
+        if (stateHr == HRESULT.S_OK && !running && _atPublishedStop)
+        {
+            // 只有「确实停在引擎已发布的停点」才必须拒绝裸 detach；Continue 后的短暂未同步窗口
+            // （事件尚未派发、RCET 未完成 sweep）也报未运行，但那不是停点，落到下方 Stop→Detach 正常处理。
+            // 裸 detach 会 fail-fast 打死目标（与 ReleaseDebugObjectsOnPumpThread 同一判定）；
+            // 在本条命令内先恢复再 Stop 同样危险（Continue 紧接 Stop 会让目标 fail-fast，实测）。
+            // 故此处只判定、不 detach：由调用方重新走完整断开序（Continue → 清断点）后重试。
+            SafeLog("warn", "detach 跳过：进程仍停在停点，停态裸 detach 会 fail-fast 打死目标（交回调用方重试断开）。");
+            return DetachAttemptResult.StillStopped;
+        }
+
+        var prepare = stateHr == HRESULT.S_OK && running ? _process.TryStop(0) : stateHr;
+        if (IsProcessGone(prepare))
+        {
+            MarkProcessExited();
+            SafeLog("info", "目标进程已退出（ICorDebug 确证），无需 detach。");
+            return DetachAttemptResult.ProcessGone;
+        }
+        if (prepare != HRESULT.S_OK)
+        {
+            // 无法确认已进入 synchronized：不猜、不裸 detach，如实交回调用方。
+            SafeLog("warn", $"断开未确认：detach 前 Stop 未成功（{prepare}），已跳过 detach 以免在未同步态下打死目标。");
+            return DetachAttemptResult.StillStopped;
+        }
+
+        var detachHr = _process.TryDetach();
+        if (detachHr == HRESULT.S_OK)
+        {
+            _detached = true;
+            return DetachAttemptResult.Detached;
+        }
+        if (IsProcessGone(detachHr))
+        {
+            MarkProcessExited();
+            SafeLog("info", "目标进程已退出（ICorDebug 确证），detach 不适用。");
+            return DetachAttemptResult.ProcessGone;
+        }
+        // Stop/Detach 都未给出「已退出」确证：用 OS 存活作客观证据区分「退出竞态」与「真失败」。
+        if (!IsTargetProcessAlive())
+        {
+            MarkProcessExited();
+            SafeLog("info", "目标进程已退出（OS 确认），无需 detach。");
+            return DetachAttemptResult.ProcessGone;
+        }
+        throw new InvalidOperationException($"Detach 失败：{detachHr}（Stop 准备：{prepare}；目标进程仍存活）。");
+    }
+
+    /// <summary>泵内 detach 尝试结果：已断开 / 目标已退出 / 仍停在停点（未 detach，调用方须先恢复）。</summary>
+    internal enum DetachAttemptResult { Detached, ProcessGone, StillStopped }
+
+    /// <summary>
+    /// 目标进程是否仍存活（OS 级客观证据）：退出竞态里 ICorDebug 可能只给出 E_ACCESSDENIED/NOT_SYNCHRONIZED，
+    /// 无法区分「已退出」与「仍被占用」；pid 未知时按存活处理（不据此吞错）。
+    /// </summary>
+    private bool IsTargetProcessAlive()
+    {
+        var pid = _processId;
+        if (pid <= 0) return true;
+        try
+        {
+            using var p = System.Diagnostics.Process.GetProcessById(pid);
+            return !p.HasExited;
+        }
+        catch (ArgumentException) { return false; } // 无此 pid = 已退出
+        catch (InvalidOperationException) { return false; } // 进程已退出
+        catch { return true; } // 无法判定：按存活处理，不吞错
+    }
+
+    /// <summary>ICorDebug 侧「目标已退出/对象已 neuter」证据：没有可 detach 的对象，不算断开失败。</summary>
+    private static bool IsProcessGone(HRESULT hr) => IsProcessGone(hr.ToString());
+
+    private static bool IsProcessGone(string comError)
+        => comError.Contains("PROCESS_TERMINATED", StringComparison.OrdinalIgnoreCase)
+           || comError.Contains("OBJECT_NEUTERED", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>detach 前把进程停到 synchronized 态（<c>Detach</c> 要求）：已在停态则不动；Stop 失败仅记日志。</summary>
     private void SafeStop()
@@ -315,8 +681,11 @@ public sealed class DebugEngineCore : IAsyncDisposable
                     Log("warn", $"终止前 Stop 失败（按已停继续）: {ex.Message}");
                 }
                 process.Terminate(exitCode);
+                // Terminate 内部会自行 Continue 以派发 ExitProcess；目标已进入退出流程，释放时不再尝试 detach。
+                _processExited = true;
             }
             _stoppedThreadId = -1;
+            Interlocked.Increment(ref _stopSerial); // 终止后无停点：旧停点采集的写值命令一并失效
             PublishState(DebugSessionState.Exited, $"terminated (exitCode={exitCode})");
             return Task.CompletedTask;
         }, ct);
@@ -402,6 +771,14 @@ public sealed class DebugEngineCore : IAsyncDisposable
     public Task SetExceptionFilterAsync(ExceptionBreakpointFilter? filter, CancellationToken ct = default)
         => PostAsync(() => { _handler?.SetExceptionFilter(filter); return Task.CompletedTask; }, ct);
 
+    /// <summary>开关异常观察捕获（Phase 04：按阶段记录证据、不暂停；重新开启重置 500 条预算）。</summary>
+    public Task SetExceptionCaptureAsync(bool enabled, CancellationToken ct = default)
+        => PostAsync(() => { _handler?.SetExceptionCapture(enabled); return Task.CompletedTask; }, ct);
+
+    /// <summary>异常调试配置快照（debug_exceptions status 的「当前状态」；命令泵内读取，与已发生事件分离）。</summary>
+    public Task<ExceptionDebugConfig> GetExceptionConfigAsync(CancellationToken ct = default)
+        => PostAsyncResult(() => _handler?.GetExceptionConfig() ?? ExceptionDebugConfig.Empty, ct);
+
     /// <summary>单步：stepIn=true into / false over / null = out。</summary>
     public Task StepAsync(bool? stepIn, CancellationToken ct = default)
         => PostAsync(() =>
@@ -412,7 +789,7 @@ public sealed class DebugEngineCore : IAsyncDisposable
                 throw new InvalidOperationException("当前帧非 IL 帧，无法单步");
             // 清停点挂起 + 停住线程标记：步进命令本身要恢复执行
             _handler?.ReleaseInitialHold();
-            _stoppedThreadId = -1;
+            LeaveStop();
 
             // 帧级 stepper + 掩码 + 语句 IL 区间（PDB 序列点）——参考 sharpdbg。
             // 坑：线程级裸 CreateStepper().Step() 会立即完成、StepCompleted 落回同一 IP（实测原地 +0x0 不推进）。
@@ -529,13 +906,41 @@ public sealed class DebugEngineCore : IAsyncDisposable
         => PostAsyncResult(() => ReadPathValue(threadId, rootName, segments), ct);
 
     /// <summary>
+    /// 单次投泵的纯读求值入口（外部 debug_evaluate 底座）：把整个求值（可能多次路径解析）压进**一条**泵命令，
+    /// 全部读取落在同一停点快照内——逐段投泵时排在其间的命令（continue/单步等）会改变停点帧。
+    /// <paramref name="read"/> 在命令泵 MTA 线程内同步执行，红线同条件求值：只做纯计算 + pathResolver 直读，
+    /// 不得再入命令泵/会话（再入=死锁），不得阻塞等待。异常原样冒泡（中文诊断由路径读取给出）。
+    /// </summary>
+    public Task<DebugEvalResult> EvaluateOnPumpAsync(Func<PathValueResolver, DebugEvalResult> read, CancellationToken ct = default)
+        => PostAsyncResult(() => read(ReadPathValue), ct);
+
+    /// <summary>
     /// 按路径写值（W1 debug_set 引擎底座，停顿时有效，命令泵内同步执行）：与 EvaluatePathAsync 同款路径解析，
     /// 定位到末段值对象后按 DebugWriteValue 分派——Null=引用置空 / Scalar=值类型目标按目标元素类型转换写 /
     /// CopyPath=引用重定向到源路径对象。返回写前/写后回显；失败抛中文提示异常（含 readonly/类型/降级）。
     /// 写目标进程内存有崩目标风险（宿主工具面明示），只写读链路已证明可定位的目标。
+    /// <para><paramref name="expectedStopSerial"/> 非 null 时校验停点身份：命令排队期间进程已继续/重新停住
+    /// （纪元不一致）则拒绝写入并抛 <see cref="DebugPathWriteNotExecutedException"/>，绝不把旧停点的写
+    /// 落到新停点的同名目标上。</para>
     /// </summary>
-    public Task<DebugWriteResult> SetPathValueAsync(int threadId, string rootName, IReadOnlyList<PathSegment> segments, DebugWriteValue value, CancellationToken ct = default)
-        => PostAsyncResult(() => WritePathValue(threadId, rootName, segments, value), ct);
+    public Task<DebugWriteResult> SetPathValueAsync(int threadId, string rootName, IReadOnlyList<PathSegment> segments, DebugWriteValue value,
+        CancellationToken ct = default, long? expectedStopSerial = null)
+        => PostAsyncResult(() =>
+        {
+            if (expectedStopSerial is { } expected) RequireSameStop(expected, rootName, segments);
+            return WritePathValue(threadId, rootName, segments, value);
+        }, ct);
+
+    /// <summary>
+    /// 停点身份校验（写值命令入口，泵内）：当前纪元与采集时不一致即拒绝——命令与 continue/单步同时排队时，
+    /// 泵会先执行那边、再处理新停点事件，写命令此处的比对是唯一的拦截点（宿主侧投递前检查只是乐观快照）。
+    /// </summary>
+    private void RequireSameStop(long expectedStopSerial, string rootName, IReadOnlyList<PathSegment> segments)
+    {
+        var current = StopSerial;
+        if (current != expectedStopSerial)
+            throw new DebugPathWriteNotExecutedException(Describe(rootName, segments), expectedStopSerial, current);
+    }
 
     /// <summary>GetVariablesAsync 的同步实现（命令泵 MTA 线程内调用；P5 trace 快照路径复用）。</summary>
     private IReadOnlyDictionary<string, IReadOnlyList<DebugVariable>> ReadVariablesForThread(int threadId)
@@ -632,8 +1037,8 @@ public sealed class DebugEngineCore : IAsyncDisposable
     }
 
     /// <summary>
-    /// 读在抛异常的概况（类型全名 + Message）。类型名经 TypeNameResolver（解析失败降级 token 文本）；
-    /// Message 取 _message 字段字符串（私有字段经元数据 token + GetFieldValue，读不出返回 null）。
+    /// 读在抛异常的概况（类型全名 + Message，展示路径）。类型名经 TypeNameResolver（解析失败降级 token 文本）；
+    /// Message 复用严格读取（读不出返回 null——展示端按无消息降级）。
     /// 进程同步态调用。
     /// </summary>
     internal (string TypeName, string? Message)? ReadCurrentExceptionInfo(CorDebugValue excValue)
@@ -648,26 +1053,73 @@ public sealed class DebugEngineCore : IAsyncDisposable
                     typeName = TypeNameResolver.Resolve(modulePath, (int)cls.Token.Value) ?? $"token 0x{cls.Token.Value:x8}";
             }
             catch { /* 类型名解析失败保持 <unknown> */ }
-            return (typeName, ReadExceptionMessage(excValue));
+            return (typeName, ReadExceptionMessageDetailed(excValue).Message);
         }
         catch { return null; }
     }
 
     /// <summary>
-    /// 读异常对象的 _message 字段字符串。_message 声明在 System.Exception，派生异常类自身通常无此字段——
-    /// 沿运行时基类链（CorDebugType.Base）逐层找声明类再 GetFieldValue；任一层失败即停止（不虚报）。
+    /// 读异常回调证据（Phase 04，回调停点内命令泵线程调用）：类型全名 + _message 字段消息 + 显式错误。
+    /// 与展示路径分离的**唯一严格读取源**：CurrentException/类型/消息任一步失败都以 Error 如实上报，
+    /// 不吞错、不伪称 empty（消费方按 EvidenceError 判定证据可用性）。
     /// </summary>
+    internal ExceptionEvidence ReadExceptionEvidence(CorDebugThread thread)
+    {
+        CorDebugValue excValue;
+        try
+        {
+            excValue = thread.CurrentException;
+        }
+        catch (Exception ex)
+        {
+            return new ExceptionEvidence(ExceptionEvidence.UnavailableType, null,
+                $"当前阶段读取 CurrentException 失败：{ex.GetType().Name}: {ex.Message}");
+        }
+        if (excValue is null)
+            return new ExceptionEvidence(ExceptionEvidence.UnavailableType, null,
+                "当前阶段未返回异常对象（CurrentException 为 null）");
+
+        var typeName = "<unknown>";
+        string? typeError = null;
+        try
+        {
+            var cls = excValue.ExactType?.Class;
+            if (cls is not null && cls.Module?.Name is { } modulePath)
+                typeName = TypeNameResolver.Resolve(modulePath, (int)cls.Token.Value) ?? $"token 0x{cls.Token.Value:x8}";
+            else
+                typeError = "异常对象类型元数据不可用（ExactType/Class/Module 缺失）";
+        }
+        catch (Exception ex) { typeError = $"类型名解析失败：{ex.GetType().Name}: {ex.Message}"; }
+
+        var (message, messageError) = ReadExceptionMessageDetailed(excValue);
+        var error = typeError is null ? messageError : messageError is null ? typeError : $"{typeError}；{messageError}";
+        return new ExceptionEvidence(typeName, message, error);
+    }
+
     /// <summary>
-    /// 读异常对象的 _message 字段字符串。_message 声明在 System.Exception，派生异常类自身通常无此字段——
-    /// 沿运行时基类链（CorDebugType.Base）逐层找声明类再 GetFieldValue；字段值是字符串引用，解引用读内容；
-    /// 任一层失败即停止（不虚报）。
+    /// 观察/事件证据的 _message 读取上限（字符）：证据只供事件 payload/展示，超限不搬运任意大字符串，
+    /// 显式报因交消费方按 EvidenceError 降级。显式变量读取（debug_variables/evaluate）不受此限。
     /// </summary>
-    private static string? ReadExceptionMessage(CorDebugValue excValue)
+    internal const int MaxEvidenceMessageChars = 8192;
+
+    /// <summary>
+    /// 读异常对象的 _message 字段字符串（严格版：区分「真实无消息」与「读取失败」）。
+    /// _message 声明在 System.Exception，派生异常类自身通常无此字段——沿运行时基类链（CorDebugType.Base）
+    /// 逐层找声明类再 GetFieldValue；字段值是字符串引用，解引用读内容；引用地址为 0 = 字段本身为 null（真实无消息）。
+    /// 消息长度超过 <see cref="MaxEvidenceMessageChars"/> 时不读内容、以 Error 报因（防任意大字符串进事件）。
+    /// </summary>
+    private static (string? Message, string? Error) ReadExceptionMessageDetailed(CorDebugValue excValue)
     {
         try
         {
-            if (excValue is not CorDebugReferenceValue r) return null;
-            if (r.Dereference() is not CorDebugObjectValue obj) return null;
+            if (excValue is not CorDebugReferenceValue r)
+                return (null, "异常对象不是引用值，无法读取 _message");
+            CorDebugObjectValue? obj;
+            try { obj = r.Dereference() as CorDebugObjectValue; }
+            catch (Exception ex) { return (null, $"异常对象解引用失败：{ex.GetType().Name}: {ex.Message}"); }
+            if (obj is null) return (null, "异常对象解引用后不是对象值，无法读取 _message");
+
+            string? lastLevelError = null;
             for (var t = obj.ExactType; t is not null; t = t.Base)
             {
                 try
@@ -676,18 +1128,24 @@ public sealed class DebugEngineCore : IAsyncDisposable
                     var modulePath = cls.Module?.Name;
                     if (string.IsNullOrEmpty(modulePath)) continue;
                     var field = ReadFieldTokens(modulePath!, (int)cls.Token.Value).FirstOrDefault(f => f.Name == "_message");
-                    if (field.Name is null) continue;
+                    if (field.Name is null) continue; // 本层未声明 _message：向基类继续
                     // 字段值是 string 引用（CorDebugReferenceValue），解引用才是 CorDebugStringValue
-                    if (obj.GetFieldValue(cls.Raw, new mdFieldDef((uint)field.Token)) is CorDebugReferenceValue fr
-                        && fr.Dereference() is CorDebugStringValue s)
-                        return s.GetString(s.Length);
-                    return null; // 字段在但不是字符串引用：不向上继续
+                    if (obj.GetFieldValue(cls.Raw, new mdFieldDef((uint)field.Token)) is not CorDebugReferenceValue fr)
+                        return (null, "_message 字段不是引用值，无法读取");
+                    if (fr.Value == IntPtr.Zero) return (null, null); // 字段为 null：真实无消息（非读取失败）
+                    if (fr.Dereference() is CorDebugStringValue s)
+                    {
+                        if (s.Length > MaxEvidenceMessageChars)
+                            return (null, $"_message 长度 {s.Length} 字符，超过证据读取上限 {MaxEvidenceMessageChars} 字符，未读取内容");
+                        return (s.GetString(s.Length), null);
+                    }
+                    return (null, "_message 字段不是字符串，无法读取");
                 }
-                catch { /* 本层读取失败，向基类继续 */ }
+                catch (Exception ex) { lastLevelError = $"读取 _message 失败（{ex.GetType().Name}: {ex.Message}）"; } // 向基类继续
             }
-            return null;
+            return (null, lastLevelError ?? "_message 字段未在基类链中找到");
         }
-        catch { return null; }
+        catch (Exception ex) { return (null, $"读取异常消息时出错：{ex.GetType().Name}: {ex.Message}"); }
     }
 
     /// <summary>CorDebugValue → DebugValue（顶层变量：展开对象/数组一级成员）。进程同步态调用。</summary>
@@ -1309,17 +1767,33 @@ public sealed class DebugEngineCore : IAsyncDisposable
 
         var target = ResolvePathValue(thread, rootName, segments); // 定位到末段（读语义）
         var old = ToEvalResult(target);                            // 写前原值回显
+        var path = Describe(rootName, segments);
         var raw = target switch
         {
             EvalValue.Raw r => r.Value,
             EvalValue.ScalarObj s => throw new InvalidOperationException(
-                $"路径 {Describe(rootName, segments)} 末段是引擎合成标量（字符串索引单字符），不可写；请改写到数组元素或字段目标。"),
+                $"路径 {path} 末段是引擎合成标量（字符串索引单字符），不可写；请改写到数组元素或字段目标。"),
             _ => throw new InvalidOperationException("不支持的写目标。"),
         };
-        WriteTerminal(thread, raw, value, rootName, segments);     // 末段分派
-        var after = ToEvalResult(ResolvePathValue(thread, rootName, segments)); // 写后重读（校验 + 新值回显）
-        return new DebugWriteResult(old.Display, after.Display, old.TypeName);
+        WriteTerminal(thread, raw, value, rootName, segments);     // 末段分派（抛错 = 未写入）
+        // 写已执行：此后的任何失败都是「已写入但回读失败」，不得伪装成未写入。
+        try
+        {
+            AfterWriteCommittedForTest?.Invoke();
+            var after = ToEvalResult(ResolvePathValue(thread, rootName, segments)); // 写后重读（校验 + 新值回显）
+            return new DebugWriteResult(old.Display, after.Display, old.TypeName);
+        }
+        catch (Exception ex) when (ex is not DebugPathWriteCommittedException)
+        {
+            throw new DebugPathWriteCommittedException(path, old.Display, old.TypeName, ex);
+        }
     }
+
+    /// <summary>
+    /// 单测专用故障注入：写已执行、写后回读之前的钩子（生产为 null）。用于验证
+    /// 「写后失败」必须报 <see cref="DebugPathWriteCommittedException"/> 而不是伪装未写入。
+    /// </summary>
+    internal Action? AfterWriteCommittedForTest { get; set; }
 
     /// <summary>路径展示（报错/回显用）：root.field[0]…</summary>
     private static string Describe(string root, IReadOnlyList<PathSegment> segments)
@@ -1567,38 +2041,46 @@ public sealed class DebugEngineCore : IAsyncDisposable
 
     internal void PublishBreakpointHit(int bpId, int threadId, FrameLocation? top)
     {
-        _stoppedThreadId = threadId;
-        Publish(new DebugEvent("session", NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.BreakpointHit,
-            new BreakpointHitPayload(bpId, threadId, top)));
+        EnterStop(threadId);
+        Publish(new DebugEvent(_sessionId, NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.BreakpointHit,
+            new BreakpointHitPayload(bpId, threadId, top, StopSerial)));
     }
 
     internal void PublishStepCompleted(int threadId, FrameLocation? top, string reason)
     {
-        _stoppedThreadId = threadId;
-        Publish(new DebugEvent("session", NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.StepCompleted,
-            new StepCompletedPayload(threadId, top, reason)));
+        EnterStop(threadId);
+        Publish(new DebugEvent(_sessionId, NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.StepCompleted,
+            new StepCompletedPayload(threadId, top, reason, StopSerial)));
     }
 
-    internal void PublishExceptionHit(int threadId, string type, string? message, FrameLocation? top)
+    internal void PublishExceptionHit(int threadId, string type, string? message, FrameLocation? top,
+        ExceptionPhase phase = ExceptionPhase.FirstChance, string? evidenceError = null)
     {
-        _stoppedThreadId = threadId;
-        Publish(new DebugEvent("session", NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.ExceptionHit,
-            new ExceptionHitPayload(threadId, type, message, top)));
+        EnterStop(threadId);
+        Publish(new DebugEvent(_sessionId, NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.ExceptionHit,
+            new ExceptionHitPayload(threadId, type, message, top, phase, evidenceError, StopSerial)));
     }
 
     /// <summary>异常被过滤器跳过（不停进程、不改状态；Session 计数给 debug_wait 不命中反馈）。</summary>
-    internal void PublishExceptionSkipped(int threadId, string type, string? message)
-        => Publish(new DebugEvent("session", NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.ExceptionSkipped,
-            new ExceptionSkippedPayload(threadId, type, message)));
+    internal void PublishExceptionSkipped(int threadId, string type, string? message,
+        ExceptionPhase phase = ExceptionPhase.FirstChance, string? evidenceError = null)
+        => Publish(new DebugEvent(_sessionId, NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.ExceptionSkipped,
+            new ExceptionSkippedPayload(threadId, type, message, phase, evidenceError)));
+
+    /// <summary>异常观察记录（Phase 04 显式捕获：不停进程、不改状态；Session 折叠进有界历史）。</summary>
+    internal void PublishExceptionObserved(int threadId, string type, string? message, FrameLocation? top,
+        ExceptionPhase phase, string? evidenceError = null)
+        => Publish(new DebugEvent(_sessionId, NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.ExceptionObserved,
+            new ExceptionObservedPayload(threadId, type, message, top, phase, evidenceError)));
 
     /// <summary>trace 断点命中（不停进程；快照已在此前于命令泵内同步读取）。</summary>
     internal void PublishTraceHit(int breakpointId, int threadId, FrameLocation? top, IReadOnlyList<TraceVariable> variables)
-        => Publish(new DebugEvent("session", NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.TraceHit,
+        => Publish(new DebugEvent(_sessionId, NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.TraceHit,
             new TraceHitPayload(breakpointId, threadId, DateTimeOffset.UtcNow, top, variables)));
 
     /// <summary>断点条件求值失败（P7：不停进程；Session consume 式计数，debug_wait 反馈防静默空等）。</summary>
     internal void PublishConditionFailed(int breakpointId, int threadId, string error)
-        => Publish(new DebugEvent("session", NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.BreakpointConditionFailed,
+        => Publish(new DebugEvent(_sessionId, NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.BreakpointConditionFailed,
             new BreakpointConditionFailedPayload(breakpointId, threadId, error)));
 
     /// <summary>
@@ -1644,16 +2126,16 @@ public sealed class DebugEngineCore : IAsyncDisposable
     }
 
     internal void PublishState(DebugSessionState state, string? reason)
-        => Publish(new DebugEvent("session", NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.SessionStateChanged,
+        => Publish(new DebugEvent(_sessionId, NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.SessionStateChanged,
             new SessionStateChangedPayload(state, reason)));
 
     internal void Log(string level, string message)
-        => Publish(new DebugEvent("session", NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.EngineLog,
+        => Publish(new DebugEvent(_sessionId, NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.EngineLog,
             new EngineLogPayload(level, message)));
 
     /// <summary>断点集合变更事件（设/删/清/重绑后发布；快照全量，UI 推送替代轮询）。</summary>
     internal void PublishBreakpointsChanged()
-        => Publish(new DebugEvent("session", NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.BreakpointsChanged,
+        => Publish(new DebugEvent(_sessionId, NextSeq(), DateTimeOffset.UtcNow, DebugEventKind.BreakpointsChanged,
             new BreakpointsChangedPayload(_breakpoints.Breakpoints
                 .Select(b => new BreakpointSnapshot(b.Id, b.ModuleName, b.MethodToken, b.IlOffset, b.SourcePath, b.SourceLine)).ToList())));
 
@@ -1671,20 +2153,33 @@ public sealed class DebugEngineCore : IAsyncDisposable
         catch { return null; }
     }
 
+    /// <summary>
+    /// 发布事件（与事件汇接入共用同一 gate，二选一）：未接入 sink → 写无界 Channel 供回放；
+    /// 接入后 → 只走 sink、不再写 Channel——否则无 Channel 消费者时所有后续 payload 被永久持有。
+    /// </summary>
     private void Publish(DebugEvent e)
     {
-        _outbound.Writer.TryWrite(e);
-        lock (_gate) _sink?.Invoke(e);
+        lock (_gate)
+        {
+            if (_sink is not null) _sink.Invoke(e);
+            else _outbound.Writer.TryWrite(e);
+        }
     }
 
-    /// <summary>DebugSession 构造后接入事件汇（sink 建立前的缓冲事件由本方法回放）。</summary>
+    /// <summary>
+    /// DebugSession 构造后接入事件汇：同一 gate 内先设 sink 再排空回放引导事件（只回放一次），
+    /// 回放与新事件不重不漏、顺序一致；接入后事件只走既有 sink。
+    /// </summary>
     internal void AttachEventSink(Action<DebugEvent> sink)
     {
-        lock (_gate) _sink = sink;
-        while (_outbound.Reader.TryRead(out var e)) sink(e);
+        lock (_gate)
+        {
+            _sink = sink;
+            while (_outbound.Reader.TryRead(out var e)) sink(e);
+        }
     }
 
-    /// <summary>事件流（Channel 读端，供 IAsyncEnumerable 消费）。</summary>
+    /// <summary>事件流（Channel 读端，供 IAsyncEnumerable 消费）；接入事件汇后新事件不再写入本 Channel。</summary>
     public ChannelReader<DebugEvent> Events => _outbound.Reader;
 
     private CorDebugThread? GetStoppedThread()
@@ -1696,6 +2191,8 @@ public sealed class DebugEngineCore : IAsyncDisposable
 
     private void EnsureNotStarted()
     {
+        if (_disposeStarted != 0)
+            throw new ObjectDisposedException(nameof(DebugEngineCore), "调试引擎已释放，不能再次启动。");
         if (_started || _thread is not null)
             throw new InvalidOperationException("会话已在运行");
     }
@@ -1703,13 +2200,23 @@ public sealed class DebugEngineCore : IAsyncDisposable
     private Task<T> PostAsyncResult<T>(Func<T> body, CancellationToken ct)
     {
         var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        PostAsync(() =>
+        var posted = PostAsync(() =>
         {
             try { completion.TrySetResult(body()); }
             catch (Exception ex) { completion.TrySetException(ex); }
             return Task.CompletedTask;
         }, ct);
-        return completion.Task.WaitAsync(ct);
+        return AwaitResultAsync(posted, completion.Task);
+    }
+
+    /// <summary>
+    /// 等待「投递 + 结果」两段：投递被拒/未开始即取消必须直接冒泡（命令根本没进泵）；
+    /// 已开始执行则等真实结果，不把取消伪报成「未执行」。
+    /// </summary>
+    private static async Task<T> AwaitResultAsync<T>(Task posted, Task<T> result)
+    {
+        await posted.ConfigureAwait(false);
+        return await result.ConfigureAwait(false);
     }
 
     /// <summary>栈帧类名真名化：TypeDef/TypeRef token 经 TypeNameResolver 解全名（失败返回 null → 展示端降级 token）。</summary>
@@ -1736,16 +2243,137 @@ public sealed class DebugEngineCore : IAsyncDisposable
 
     private long NextSeq() => Interlocked.Increment(ref _seq);
 
-    /// <summary>释放：结束命令泵并清理调试对象。</summary>
+    /// <summary>
+    /// 释放：**所有 ICorDebug 收尾都在专用 MTA 线程完成**。仍附加时复用 <see cref="DisconnectAsync"/> 的已验证
+    /// 泵内 detach 序（恢复运行 → 清断点 → Stop+Detach；停点态裸 detach 会 fail-fast 打死目标），随后请求泵停止并
+    /// **异步等待线程退出**（不再同步 Join 阻塞调用线程）；泵线程最终统一失败排队命令并释放 ICorDebug。
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
-        try { _process?.Detach(); } catch { }
-        try { _corDebug?.Terminate(); } catch { }
-        _thread?.Join(2000);
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0) return;
+
+        // 1) 仍在运行/附加：先走泵内 detach（命令经泵串行执行，保持 ICorDebug 单线程纪律）。
+        //    释放路径不应无限等待（引导/泵异常时可能已无法接单），用有限取消兜底后进入强制收口。
+        if (_pumpRunning && !_pumpStopRequested && !_processExited && !_detached)
+        {
+            using var disconnectCts = new CancellationTokenSource(DisconnectTimeout);
+            try
+            {
+                // 排队阶段的取消由 PostAsync 的类型化取消处理；执行中的命令不可中途放弃（不伪报未执行），
+                // 故外层再加硬超时，只用于「泵被卡住」时仍能完成释放。
+                await DisconnectAsync(disconnectCts.Token).WaitAsync(DisconnectTimeout).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                SafeLog("warn", $"释放时断开超时（{DisconnectTimeout.TotalSeconds:0}s）：断开命令可能仍在执行，未确认 detach。");
+            }
+            catch (Exception ex) { SafeLog("warn", $"释放时断开失败：{ex.Message}"); }
+        }
+
+        // 2) 请求停止并关闭命令入口：此后的投递立即失败；已排队的由泵线程退出时显式失败。
+        RequestPumpStop();
+        if (_thread is null)
+        {
+            // 从未启动（只构造未 Launch/Attach 或启动前失败）：无泵线程可等，直接收口。
+            FailPendingCommands();
+            _outbound.Writer.TryComplete();
+            _pumpExited.TrySetResult();
+            return;
+        }
+
+        // 3) 异步等待泵线程退出（MTA 线程在其中完成 detach 兜底 + ICorDebug.Terminate）。
+        try { await _pumpExited.Task.WaitAsync(PumpExitTimeout).ConfigureAwait(false); }
+        catch (TimeoutException)
+        {
+            SafeLog("warn", $"等待调试线程退出超时（{PumpExitTimeout.TotalSeconds:0}s）：目标可能仍被附加，后续 attach 可能失败。");
+        }
         _outbound.Writer.TryComplete();
-        await Task.CompletedTask;
+    }
+
+    /// <summary>停止命令泵：拒绝新命令并关闭队列写入端（幂等）。</summary>
+    private void RequestPumpStop()
+    {
+        _pumpStopRequested = true;
+        _commandChannel.Writer.TryComplete();
+    }
+
+    /// <summary>单测专用：走与 DisposeAsync 相同的停止入口（不先执行 disconnect），返回泵退出信号。</summary>
+    internal Task RequestPumpStopForTestAsync()
+    {
+        RequestPumpStop();
+        return _pumpExited.Task;
+    }
+
+    /// <summary>释放路径断开等待上限（正常 detach 为毫秒级；只为引导/泵异常时避免无限等待）。</summary>
+    private static readonly TimeSpan DisconnectTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>释放路径等待 MTA 线程退出的上限（不阻塞调用线程，超时如实记日志）。</summary>
+    private static readonly TimeSpan PumpExitTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// 泵线程 final 收口（仅 MTA 线程）：未 detach 的进程在**运行态**按已验证顺序兜底
+    /// 「清断点 → Stop → Detach」——coreclr <c>CordbProcess::Detach</c> 有
+    /// <c>ATT_REQUIRE_SYNCED_OR_NONINIT_MAY_FAIL</c>，运行态直接 detach 必失败；<c>Stop</c> 提供 synchronized，
+    /// 清断点满足 <c>IsReadyForDetach</c>（有未决断点/步进器/求值会拒绝 detach）。
+    /// 进程若停在断点/首次停点则**跳过**：直接 detach 该停点会 fail-fast 打死目标，而安全恢复需泵的事件循环
+    /// （此时已退出）——如实记日志，不冒险、不谎报。满足「已 detach/已收到 ExitProcess」后才调用
+    /// <c>ICorDebug::Terminate</c>（coreclr 对仍有存活 process 的 Terminate 返回 CORDBG_E_ILLEGAL_SHUTDOWN_ORDER
+    /// 并泄漏事件线程，故不满足时**不调用**）。
+    /// </summary>
+    private void ReleaseDebugObjectsOnPumpThread()
+    {
+        var process = _process;
+        if (process is not null && !_processExited && !_detached)
+        {
+            var stateHr = process.TryIsRunning(out var running);
+            if (IsProcessGone(stateHr))
+            {
+                MarkProcessExited(); // 对象已退出/被 neuter：无可断开对象
+            }
+            else if (!IsTargetProcessAlive())
+            {
+                MarkProcessExited(); // OS 确认已退出（ICorDebug 只给出 E_ACCESSDENIED 之类）
+                SafeLog("info", "释放：目标进程已退出（OS 确认），无需 detach。");
+            }
+            else if (stateHr == HRESULT.S_OK && running)
+            {
+                // 运行态：清断点 → Stop → Detach（复用 DisconnectAsync 已验证序）。
+                try
+                {
+                    _breakpoints.Clear();
+                    DetachFromPump();
+                }
+                catch (Exception ex)
+                {
+                    SafeLog("warn", $"释放时 detach 失败（目标可能仍被附加）：{ex.Message}");
+                }
+            }
+            else if (stateHr == HRESULT.S_OK)
+            {
+                SafeLog("warn", "释放兜底跳过 detach：进程停在断点/首次停点，停态裸 detach 会 fail-fast 打死目标"
+                    + "（正常释放路径应已由 DisconnectAsync 完成）。");
+            }
+            else
+            {
+                SafeLog("warn", $"释放：无法判定进程状态（{stateHr}），跳过 detach。");
+            }
+        }
+
+        if (_processExited || _detached)
+        {
+            try { _corDebug?.Terminate(); }
+            catch (Exception ex) { SafeLog("warn", $"释放 ICorDebug 失败：{ex.Message}"); }
+        }
+        else if (_corDebug is not null)
+        {
+            SafeLog("warn", "释放时既未 detach 也未收到 ExitProcess，跳过 ICorDebug.Terminate（避免未定义状态；目标可能仍被附加）。");
+        }
+    }
+
+    /// <summary>释放路径日志：事件汇由消费方实现，异常/已停止都不应让 Dispose 抛出。</summary>
+    private void SafeLog(string level, string message)
+    {
+        try { Log(level, message); } catch { /* 释放路径不抛 */ }
     }
 }
 

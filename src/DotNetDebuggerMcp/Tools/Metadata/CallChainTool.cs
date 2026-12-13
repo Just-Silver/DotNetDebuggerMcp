@@ -39,7 +39,7 @@ public static class CallChainTool
     [McpServerTool]
     [Description("输出从起始方法出发的正向调用序列，并逐条反编译被调内部成员（序列+成员体一次拿全）。反向『谁调用我』用 call_edges。起始方法按 token 或 typeName+memberName 定位，多匹配先返回 #MEMBER 清单。includeExternal=true 保留并展开跨程序集外部调用。内部被调成员 > 20 个时仅列签名。")]
     public static async Task<string> CallSequence(
-        [Description(ToolParameterText.AssemblyParam)] string assembly = "",
+        [Description(ToolParameterText.AssemblyParam)] string assembly,
         [Description("起始方法所属类型全名（格式与 list_types 输出一致）；提供 token 时可不填")] string typeName = "",
         [Description("起始方法名子串（忽略大小写）；匹配多个方法时返回 #MEMBER 签名清单，用其中 token 精确定位；提供 token 时可不填")] string memberName = "",
         [Description("起始方法元数据 token（如 0x06000005）：按 token 直接定位起始方法，忽略 memberName，typeName 可不填。默认空=不使用")] string token = "",

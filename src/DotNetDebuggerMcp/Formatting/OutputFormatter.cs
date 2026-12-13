@@ -1,10 +1,11 @@
 using System.Text;
+using DotNetDebuggerMcp.Pagination;
 
 namespace DotNetDebuggerMcp.Formatting;
 
 /// <summary>
 /// 格式化上下文：头部信息块所需的外界元数据（程序集路径、目标描述），由工具层传入；IsListing 区分「列类型」与「反编译」的措辞， IsCached 标注本次结果来自缓存命中（供
-/// agent 感知重复查询低成本），Degraded 标注本次结果降级解析的方法体计数（仅新鲜扫描显示）。
+/// agent 感知重复查询低成本），Degraded 标注本次结果降级解析的方法体计数（新鲜扫描与缓存命中均显示：计数随缓存条目保存，命中时恢复）。
 /// </summary>
 public sealed record FormatContext(string AssemblyPath, string Target, bool IsListing = false, bool IsCached = false, int Degraded = 0);
 
@@ -54,24 +55,14 @@ public static class OutputFormatter
         => $"{MemberLinePrefix}{MemberJson(name, token, signature, type)}";
 
     /// <summary>
-    /// 解析 lines 参数（格式 "start-end"，1-based 含两端），非法格式/边界返回错误提示。
+    /// 解析 lines 参数（格式 "start-end"，1-based 含两端），非法格式/边界返回错误提示；解析口径委托 <see cref="PageSpec.Parse"/>。
     /// </summary>
     /// <param name="input">lines 参数原文，如 "200-400"。</param>
     /// <returns>解析结果元组：起始行号、结束行号；非法时 error 非空。</returns>
     public static (int Start, int End, string? Error) ParseLines(string input)
     {
-        var match = System.Text.RegularExpressions.Regex.Match(input.Trim(), @"^(\d+)-(\d+)$");
-        if (!match.Success)
-        {
-            return (0, 0, $"lines 参数格式应为 \"start-end\"，例如 \"200-400\"，实际为 \"{input}\"");
-        }
-        if (!int.TryParse(match.Groups[1].Value, out var start) || !int.TryParse(match.Groups[2].Value, out var end))
-        {
-            return (0, 0, "lines 行号超出可表示范围，请使用合理的行号。");
-        }
-        if (start < 1) return (0, 0, "lines 起始行号需 >= 1");
-        if (start > end) return (0, 0, $"lines 起始行号 {start} 不能大于结束行号 {end}");
-        return (start, end, null);
+        var (page, error) = PageSpec.Parse(input);
+        return error is not null ? (0, 0, error) : (page.Start, page.End, null);
     }
 
     /// <summary>

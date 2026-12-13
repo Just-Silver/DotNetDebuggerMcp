@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AvaloniaVersion Condition="'$(AvaloniaVersion)' == ''">12.2.1</AvaloniaVersion>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+    <AssemblyName>AvaloniaSample</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Desktop" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="$(AvaloniaVersion)" />
+    <Compile Include="../AvaloniaSample/App.cs" Link="App.cs" />
+    <Compile Include="../AvaloniaSample/MainWindow.cs" Link="MainWindow.cs" />
+    <Compile Include="../VisualProbes/AvaloniaVisualProbes.cs" Link="VisualProbes/AvaloniaVisualProbes.cs" />
+  </ItemGroup>
+</Project>

@@ -519,18 +519,7 @@ public sealed class DebugMcpToolsTests
         Assert.True(workBagToken > 0 && workScoresToken > 0);
 
         // 停点坐标：WorkBag 循环体内语句行（b/n/i 全存活；入口 IL0 局部未初始化不可靠）
-        var doc = DotNetDebugger.Decompiler.Document.DocumentService.GetTypeDocument(dll, "DebugTarget.Program");
-        Assert.True(doc.IsSuccess, doc.Error);
-        var bagFirstLine = DotNetDebugger.Decompiler.Document.DocumentService.GetMethodFirstLine(doc, workBagToken);
-        var entryTarget = DotNetDebugger.Decompiler.Document.DocumentService.GetBreakpointTargetAtLine(doc, bagFirstLine!.Value);
-        Assert.True(entryTarget is not null);
-        DotNetDebugger.Decompiler.Document.SourceLineResolver.SourceLineTarget? loopTarget = null;
-        for (var l = 1; l <= 80 && loopTarget is null; l++)
-        {
-            var t = DotNetDebugger.Decompiler.Document.SourceLineResolver.Resolve(dll, "DebugTarget.cs", l, out _);
-            if (t is not null && t.MethodToken == workBagToken && t.IlOffset != entryTarget.Value.IlOffset) loopTarget = t;
-        }
-        Assert.True(loopTarget is not null, "未找到 WorkBag 循环体源码行");
+        var loopTarget = WorkBagLoop(dll, workBagToken);
 
         await using var mcp = await ConnectAsync();
 
@@ -636,18 +625,7 @@ public sealed class DebugMcpToolsTests
         Assert.True(workBagToken > 0);
 
         // 停点坐标：WorkBag 循环体语句行（i/b/n 存活，每轮经过）——与 P6 求值测试同源解析
-        var doc = DotNetDebugger.Decompiler.Document.DocumentService.GetTypeDocument(dll, "DebugTarget.Program");
-        Assert.True(doc.IsSuccess, doc.Error);
-        var bagFirstLine = DotNetDebugger.Decompiler.Document.DocumentService.GetMethodFirstLine(doc, workBagToken);
-        var entryTarget = DotNetDebugger.Decompiler.Document.DocumentService.GetBreakpointTargetAtLine(doc, bagFirstLine!.Value);
-        Assert.True(entryTarget is not null);
-        DotNetDebugger.Decompiler.Document.SourceLineResolver.SourceLineTarget? loopTarget = null;
-        for (var l = 1; l <= 80 && loopTarget is null; l++)
-        {
-            var t = DotNetDebugger.Decompiler.Document.SourceLineResolver.Resolve(dll, "DebugTarget.cs", l, out _);
-            if (t is not null && t.MethodToken == workBagToken && t.IlOffset != entryTarget.Value.IlOffset) loopTarget = t;
-        }
-        Assert.True(loopTarget is not null, "未找到 WorkBag 循环体源码行");
+        var loopTarget = WorkBagLoop(dll, workBagToken);
 
         await using var mcp = await ConnectAsync();
         var launch = await CallAsync(mcp, "debug_launch",
@@ -1170,7 +1148,7 @@ public sealed class DebugMcpToolsTests
         }
         Assert.Contains("[进程已退出 exitCode=0]", tl); // log 行现成标记
         Assert.Contains("时间线 目标 pid=", tl);
-        Assert.Contains("共 ", tl);
+        Assert.Contains("保留 ", tl);
         Assert.Contains("日志", tl);
         Assert.Contains("显示 ", tl);
         Assert.Contains("log ", tl);    // 目标输出（log）行
@@ -1479,7 +1457,7 @@ public sealed class DebugMcpToolsTests
     }
 
     [Fact]
-    public async Task DebugVariablesEvaluate_SensitiveFieldsRedacted_PlaceholderAndNotice()
+    public async Task DebugFrameAndEvaluate_ReturnCapturedFieldValues()
     {
         var exe = DebugTargetExe;
         var dll = Path.ChangeExtension(exe, ".dll");
@@ -1488,21 +1466,7 @@ public sealed class DebugMcpToolsTests
         Assert.True(workBagToken > 0);
 
         // 停点坐标：WorkBag 循环体语句行（b/n/i 全存活）
-        var doc = DotNetDebugger.Decompiler.Document.DocumentService.GetTypeDocument(dll, "DebugTarget.Program");
-        Assert.True(doc.IsSuccess, doc.Error);
-        var bagFirstLine = DotNetDebugger.Decompiler.Document.DocumentService.GetMethodFirstLine(doc, workBagToken);
-        var entryTarget = DotNetDebugger.Decompiler.Document.DocumentService.GetBreakpointTargetAtLine(doc, bagFirstLine!.Value);
-        Assert.True(entryTarget is not null);
-        DotNetDebugger.Decompiler.Document.SourceLineResolver.SourceLineTarget? loopTarget = null;
-        for (var l = 1; l <= 80 && loopTarget is null; l++)
-        {
-            var t = DotNetDebugger.Decompiler.Document.SourceLineResolver.Resolve(dll, "DebugTarget.cs", l, out _);
-            if (t is not null && t.MethodToken == workBagToken && t.IlOffset != entryTarget.Value.IlOffset) loopTarget = t;
-        }
-        Assert.True(loopTarget is not null, "未找到 WorkBag 循环体源码行");
-
-        const string notice = "疑似凭据已脱敏——请用该出口提供的类型/长度/null 等非敏感信息判断，勿读原始值";
-        const string ph = "[已脱敏:疑似凭据]";
+        var loopTarget = WorkBagLoop(dll, workBagToken);
 
         await using var mcp = await ConnectAsync();
 
@@ -1520,54 +1484,41 @@ public sealed class DebugMcpToolsTests
             new Dictionary<string, object?> { ["waitSeconds"] = 20, ["outputLines"] = 0, ["contextLines"] = 0 });
         Assert.Contains("已停下", wait.Text());
 
-        // debug_frame：Password/Token 占位符 + 顶部计数提示；普通字段原样；原始凭据不出现在输出
         var vars = await CallAsync(mcp, "debug_frame", new Dictionary<string, object?>());
         Assert.True(vars.IsError != true, vars.Text());
         Assert.Contains("局部变量/参数", vars.Text());
-        Assert.Contains($"2 个值{notice}", vars.Text());
-        Assert.Contains($"Password = {ph}", vars.Text());
-        Assert.Contains($"Token = {ph}", vars.Text());
+        Assert.Contains("Password = \"hunter2\"", vars.Text());
+        Assert.Contains("Token = \"Bearer eyJ", vars.Text());
         Assert.Contains("A = 7", vars.Text());
         Assert.Contains("S = \"sx\"", vars.Text());
-        Assert.DoesNotContain("hunter2", vars.Text());
-        Assert.DoesNotContain("eyJhbGciOiJIUzI1NiJ9", vars.Text());
-
-        // debug_evaluate 表达式级：b.Password / b.Token 末段名敏感 → 整值占位符 + 行内单次提示（类型保留供判读）
         var pw = await CallAsync(mcp, "debug_evaluate", new Dictionary<string, object?> { ["expression"] = "b.Password" });
         Assert.True(pw.IsError != true, pw.Text());
-        Assert.Contains($"b.Password = {ph}", pw.Text());
+        Assert.Contains("b.Password = \"hunter2\"", pw.Text());
         Assert.Contains("（System.String）", pw.Text());
-        Assert.Contains($"（{notice}）", pw.Text());
-        Assert.DoesNotContain("hunter2", pw.Text());
 
         var tk = await CallAsync(mcp, "debug_evaluate", new Dictionary<string, object?> { ["expression"] = "b.Token" });
         Assert.True(tk.IsError != true, tk.Text());
-        Assert.Contains($"b.Token = {ph}", tk.Text());
-        Assert.DoesNotContain("eyJhbGciOiJIUzI1NiJ9", tk.Text());
-        Assert.DoesNotContain("Bearer ", tk.Text());
+        Assert.Contains("b.Token = \"Bearer eyJ", tk.Text());
 
         // 普通字段/表达式不受影响
         var a = await CallAsync(mcp, "debug_evaluate", new Dictionary<string, object?> { ["expression"] = "b.A" });
         Assert.Contains("表达式: b.A = 7（System.Int32）", a.Text());
-        Assert.DoesNotContain(notice, a.Text());
         var s = await CallAsync(mcp, "debug_evaluate", new Dictionary<string, object?> { ["expression"] = "b.S" });
         Assert.Contains("= \"sx\"（System.String）", s.Text());
 
-        // 整对象求值：children 逐字段名脱敏（Password/Token 行占位符，父对象行不敏感不动）
         var whole = await CallAsync(mcp, "debug_evaluate", new Dictionary<string, object?> { ["expression"] = "b" });
         Assert.True(whole.IsError != true, whole.Text());
-        Assert.Contains($"Password = {ph}", whole.Text());
-        Assert.Contains($"Token = {ph}", whole.Text());
+        Assert.Contains("Password = \"hunter2\"", whole.Text());
+        Assert.Contains("Token = \"Bearer eyJ", whole.Text());
         Assert.Contains("A = 7", whole.Text());
         Assert.Contains("S = \"sx\"", whole.Text());
-        Assert.DoesNotContain("hunter2", whole.Text());
 
         var disc = await CallAsync(mcp, "debug_session", new Dictionary<string, object?> { ["action"] = "disconnect" });
         Assert.True(disc.IsError != true, disc.Text());
     }
 
     [Fact]
-    public async Task DebugSet_SensitivePath_RedactsOldAndNewDisplay()
+    public async Task DebugSet_ReferenceWriteReportsPreviousAndAssignedValues()
     {
         var exe = DebugTargetExe;
         var dll = Path.ChangeExtension(exe, ".dll");
@@ -1575,22 +1526,8 @@ public sealed class DebugMcpToolsTests
         var workBagToken = ReadMethodToken(dll, "WorkBag");
         Assert.True(workBagToken > 0);
 
-        // 停点坐标：WorkBag 循环体语句行（b/n/i 全存活）——与 DB1 脱敏 e2e 同源
-        var doc = DotNetDebugger.Decompiler.Document.DocumentService.GetTypeDocument(dll, "DebugTarget.Program");
-        Assert.True(doc.IsSuccess, doc.Error);
-        var bagFirstLine = DotNetDebugger.Decompiler.Document.DocumentService.GetMethodFirstLine(doc, workBagToken);
-        var entryTarget = DotNetDebugger.Decompiler.Document.DocumentService.GetBreakpointTargetAtLine(doc, bagFirstLine!.Value);
-        Assert.True(entryTarget is not null);
-        DotNetDebugger.Decompiler.Document.SourceLineResolver.SourceLineTarget? loopTarget = null;
-        for (var l = 1; l <= 80 && loopTarget is null; l++)
-        {
-            var t = DotNetDebugger.Decompiler.Document.SourceLineResolver.Resolve(dll, "DebugTarget.cs", l, out _);
-            if (t is not null && t.MethodToken == workBagToken && t.IlOffset != entryTarget.Value.IlOffset) loopTarget = t;
-        }
-        Assert.True(loopTarget is not null, "未找到 WorkBag 循环体源码行");
-
-        const string ph = "[已脱敏:疑似凭据]";
-        const string notice = "疑似凭据已脱敏——请用该出口提供的类型/长度/null 等非敏感信息判断，勿读原始值";
+        // 循环体内 b、n 和 i 均可读取。
+        var loopTarget = WorkBagLoop(dll, workBagToken);
 
         await using var mcp = await ConnectAsync();
 
@@ -1608,24 +1545,18 @@ public sealed class DebugMcpToolsTests
             new Dictionary<string, object?> { ["waitSeconds"] = 20, ["outputLines"] = 0, ["contextLines"] = 0 });
         Assert.Contains("已停下", wait.Text());
 
-        // 敏感路径改写（引用重定向到 b.S：新值内容平凡 "sx"，仍应按路径名脱敏）→ 原/新明文均不得出现在回显
-        var sensitive = await CallAsync(mcp, "debug_set",
+        var reference = await CallAsync(mcp, "debug_set",
             new Dictionary<string, object?> { ["path"] = "b.Password", ["value"] = "b.S" });
-        Assert.True(sensitive.IsError != true, sensitive.Text());
-        Assert.Contains("已改", sensitive.Text());
-        Assert.Contains($"原值 {ph}", sensitive.Text());
-        Assert.Contains($"新值 {ph}", sensitive.Text());
-        Assert.Contains(notice, sensitive.Text());
-        Assert.DoesNotContain("hunter2", sensitive.Text()); // 旧值明文不泄露
-        Assert.DoesNotContain("sx", sensitive.Text());       // 新值明文（重定向源值）不泄露
+        Assert.True(reference.IsError != true, reference.Text());
+        Assert.Contains("已改", reference.Text());
+        Assert.Contains("原值 \"hunter2\"", reference.Text());
+        Assert.Contains("新值 \"sx\"", reference.Text());
 
-        // 非敏感路径输出照旧、不脱敏
         var normal = await CallAsync(mcp, "debug_set",
             new Dictionary<string, object?> { ["path"] = "b.A", ["value"] = "42" });
         Assert.True(normal.IsError != true, normal.Text());
         Assert.Contains("原值 7", normal.Text());
         Assert.Contains("新值 42", normal.Text());
-        Assert.DoesNotContain(ph, normal.Text());
 
         var disc = await CallAsync(mcp, "debug_session", new Dictionary<string, object?> { ["action"] = "disconnect" });
         Assert.True(disc.IsError != true, disc.Text());
@@ -1729,10 +1660,19 @@ public sealed class DebugMcpToolsTests
         {
             Name = "DotNetDebuggerMcp debug tools test client",
             Command = "dotnet",
-            // 显式列全四族（等价于默认值），调试/UI/截图测试不依赖默认值。
-            Arguments = [serverDll, "--features=decompile,debug,ui,screenshot"],
+            Arguments = [serverDll],
         });
         return await McpClient.CreateAsync(transport).WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    internal static DotNetDebugger.Decompiler.Document.SourceLineResolver.SourceLineTarget WorkBagLoop(string dll, int token)
+    {
+        using var pdb = MetadataReaderProvider.FromPortablePdbStream(File.OpenRead(Path.ChangeExtension(dll, ".pdb")));
+        var method = (MethodDefinitionHandle)System.Reflection.Metadata.Ecma335.MetadataTokens.Handle(token);
+        var points = pdb.GetMetadataReader().GetMethodDebugInformation(method).GetSequencePoints();
+        // WorkBag 的第一个可见点初始化计数器，下一行才是每轮都执行的语句。
+        var body = points.Where(p => !p.IsHidden).DistinctBy(p => p.StartLine).Skip(1).First();
+        return new(token, body.Offset, body.StartLine);
     }
 
     internal static int ReadMethodToken(string dllPath, string methodName)
@@ -1756,14 +1696,13 @@ public sealed class DebugMcpToolsTests
 
 /// <summary>
 /// DB2 debug_frame names 按名白名单端到端：bag 模式停 WorkBag 循环体——白名单命中（忽略大小写）/
-/// 未知名零值反馈/超 50 拒绝/空=全量回归/与 DB1 脱敏叠加交叉；异常停点 names="$exception" 只返异常节。
+/// 未知名反馈、项数上限、全量及异常伪变量查询。
 /// </summary>
 public sealed class DebugVariablesNamesWhitelistTests
 {
-    private const string RedactPh = "[已脱敏:疑似凭据]";
 
     [Fact]
-    public async Task DebugVariablesNames_BagFrame_WhitelistHitCaseUnknownRejectRedactionCross()
+    public async Task DebugVariablesNames_BagFrame_MatchesNamesAcrossCaseAndReportsUnknownNames()
     {
         var exe = DebugMcpToolsTests.DebugTargetExe;
         var dll = Path.ChangeExtension(exe, ".dll");
@@ -1772,18 +1711,7 @@ public sealed class DebugVariablesNamesWhitelistTests
         Assert.True(workBagToken > 0);
 
         // 停点坐标：WorkBag 循环体语句行（b/n/i 全存活；入口 IL0 局部未初始化不可靠）
-        var doc = DotNetDebugger.Decompiler.Document.DocumentService.GetTypeDocument(dll, "DebugTarget.Program");
-        Assert.True(doc.IsSuccess, doc.Error);
-        var bagFirstLine = DotNetDebugger.Decompiler.Document.DocumentService.GetMethodFirstLine(doc, workBagToken);
-        var entryTarget = DotNetDebugger.Decompiler.Document.DocumentService.GetBreakpointTargetAtLine(doc, bagFirstLine!.Value);
-        Assert.True(entryTarget is not null);
-        DotNetDebugger.Decompiler.Document.SourceLineResolver.SourceLineTarget? loopTarget = null;
-        for (var l = 1; l <= 80 && loopTarget is null; l++)
-        {
-            var t = DotNetDebugger.Decompiler.Document.SourceLineResolver.Resolve(dll, "DebugTarget.cs", l, out _);
-            if (t is not null && t.MethodToken == workBagToken && t.IlOffset != entryTarget.Value.IlOffset) loopTarget = t;
-        }
-        Assert.True(loopTarget is not null, "未找到 WorkBag 循环体源码行");
+        var loopTarget = DebugMcpToolsTests.WorkBagLoop(dll, workBagToken);
 
         await using var mcp = await DebugMcpToolsTests.ConnectAsync();
 
@@ -1820,7 +1748,7 @@ public sealed class DebugVariablesNamesWhitelistTests
         Assert.DoesNotContain("[locals]", two.Text());
         Assert.Contains("n = 5", two.Text());
         Assert.DoesNotContain("i = ", two.Text());
-        Assert.DoesNotContain("hunter2", two.Text());
+        Assert.Contains("Password = \"hunter2\"", two.Text());
 
         // 3. 忽略大小写：names="B,N" 同命中
         var ci = await DebugMcpToolsTests.CallAsync(mcp, "debug_frame",
@@ -1850,15 +1778,12 @@ public sealed class DebugVariablesNamesWhitelistTests
         Assert.Contains("names 项数 51 超上限 50", over.Text());
         Assert.DoesNotContain("命中", over.Text());
 
-        // 6. 白名单 + DB1 脱敏叠加：names="b" 命中的对象 children 敏感字段仍被脱敏（交叉断言）
         var one = await DebugMcpToolsTests.CallAsync(mcp, "debug_frame",
             new Dictionary<string, object?> { ["names"] = "b" });
         Assert.True(one.IsError != true, one.Text());
         Assert.Contains("白名单 1 项 → 命中 1 项", one.Text());
-        Assert.Contains($"Password = {RedactPh}", one.Text());
-        Assert.Contains($"Token = {RedactPh}", one.Text());
-        Assert.DoesNotContain("hunter2", one.Text());
-        Assert.DoesNotContain("eyJhbGciOiJIUzI1NiJ9", one.Text());
+        Assert.Contains("Password = \"hunter2\"", one.Text());
+        Assert.Contains("Token = \"Bearer eyJ", one.Text());
         Assert.DoesNotContain("n = 5", one.Text()); // 白名单窄化：未请求 n 不得出现
 
         var disc = await DebugMcpToolsTests.CallAsync(mcp, "debug_session", new Dictionary<string, object?> { ["action"] = "disconnect" });
@@ -1948,9 +1873,8 @@ public sealed class DebugVariablesNamesWhitelistTests
             },
         };
 
-        var (lines, hits, redacted) = DotNetDebuggerMcp.Tools.Debugger.DebugInspectTool.BuildVariablesLines(vars, new List<string> { "slot0" });
+        var (lines, hits) = DotNetDebuggerMcp.Tools.Debugger.DebugInspectTool.BuildVariablesLines(vars, new List<string> { "slot0" });
         Assert.Equal(2, hits);
-        Assert.Equal(0, redacted);
         Assert.Contains("[locals]", lines);
         Assert.Contains(lines, l => l.Contains("slot0 = loc"));
         Assert.Contains("[arguments]", lines);
@@ -1958,7 +1882,7 @@ public sealed class DebugVariablesNamesWhitelistTests
         Assert.DoesNotContain("n = 5", string.Join('\n', lines)); // 未请求名不渲染
 
         // 未知名 → 零值反馈：附当前帧可用名、不含任何值；命中项仍正常渲染并计数
-        var (lines2, hits2, _) = DotNetDebuggerMcp.Tools.Debugger.DebugInspectTool.BuildVariablesLines(vars, new List<string> { "slot0", "zzz" });
+        var (lines2, hits2) = DotNetDebuggerMcp.Tools.Debugger.DebugInspectTool.BuildVariablesLines(vars, new List<string> { "slot0", "zzz" });
         Assert.Equal(2, hits2);
         Assert.Contains(lines2, l => l.Contains("slot0 = arg"));
         var fb = lines2.First(l => l.StartsWith("未找到："));
@@ -1967,7 +1891,7 @@ public sealed class DebugVariablesNamesWhitelistTests
         Assert.DoesNotContain("=", fb);   // 未知名行不含值
 
         // 全量模式（requested null）回归：节头 + 全量渲染，hits 恒 0（DebugVariables 头部不用）
-        var (linesFull, hitsFull, _) = DotNetDebuggerMcp.Tools.Debugger.DebugInspectTool.BuildVariablesLines(vars, null);
+        var (linesFull, hitsFull) = DotNetDebuggerMcp.Tools.Debugger.DebugInspectTool.BuildVariablesLines(vars, null);
         Assert.Equal(0, hitsFull);
         Assert.Contains("n = 5", string.Join('\n', linesFull));
         Assert.Equal(5, linesFull.Count); // 2 节头 + 3 变量行

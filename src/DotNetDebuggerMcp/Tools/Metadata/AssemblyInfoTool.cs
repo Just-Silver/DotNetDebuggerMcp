@@ -28,7 +28,7 @@ public static class AssemblyInfoTool
     [McpServerTool]
     [Description("输出程序集概览：程序集名与版本、目标框架、引用的程序集清单（名+版本）、实体类型计数（过滤编译器生成类型）与入口点。元数据读取秒回，适合作为接触陌生程序集的第一站。")]
     public static Task<string> AssemblyInfo(
-        [Description(ToolParameterText.AssemblyParam)] string assembly = "",
+        [Description(ToolParameterText.AssemblyParam)] string assembly,
         [Description(ToolParameterText.LinesParam)] string lines = "",
         CancellationToken cancellationToken = default)
     {

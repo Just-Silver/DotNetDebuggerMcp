@@ -1,6 +1,7 @@
 using DotNetDebugger.Engine.Engine;
 using DotNetDebugger.Engine.Models;
 using DotNetDebugger.Session;
+using DotNetDebuggerMcp.RuntimeHistory;
 using DotNetDebuggerMcp.Services;
 using ModelContextProtocol.Server;
 using System.ComponentModel;
@@ -48,6 +49,7 @@ public static class DebugObjectTool
             var d = Math.Clamp(depth, 1, DebugEngineCore.MaxDrillDepth);
             var lim = Math.Clamp(limit, 1, 128);
             var value = await active.Session.ReadObjectAtPathAsync(tid, target.Value.Root, target.Value.Segments, d, lim, cancellationToken);
+            RuntimeEvidence.RecordClr(active, "clr-object", path, new { ThreadId = tid, Value = value });
             DebugSessionService.Manager.Actions.Log("debug_object", $"{path} depth={d} limit={lim}", "ok");
             var kind = value.Kind == "array" ? "数组" : "对象";
             if (value.Children is not { Count: > 0 } children)
@@ -65,6 +67,7 @@ public static class DebugObjectTool
         {
             return ex.Message; // 引擎路径/类型错误（不是对象/数组等）
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             return $"展开失败：{ex.Message}";

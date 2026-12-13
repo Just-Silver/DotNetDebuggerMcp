@@ -3,6 +3,9 @@
 ##
 ## Get latest from https://github.com/github/gitignore/blob/master/VisualStudio.gitignore
 
+# 外部审查交付材料（仅审查用，不进入源码控制/产品/NuGet 包）
+.review/
+
 # Test data (verification assemblies) and temp output of the e2e client
 tests/.dotnetdebugger-client-out/
 # 夹具产物目录：整体忽略（源码与生成脚本在 tests/Fixtures/）

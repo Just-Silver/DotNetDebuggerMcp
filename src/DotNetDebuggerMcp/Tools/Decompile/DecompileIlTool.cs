@@ -31,7 +31,7 @@ public static class DecompileIlTool
     [McpServerTool]
     [Description("反汇编方法体为 IL（async 状态机等反编译为 C# 失败/难读时的兜底）。定位二选一：token（0x06，signature 行尾取）或 memberName（可配 typeName，多匹配列候选）。仅接受方法；字段/属性/事件 token 返回提示。行号体系独立于 decompile 视图。")]
     public static async Task<string> DecompileIl(
-        [Description(ToolParameterText.AssemblyParam)] string assembly = "",
+        [Description(ToolParameterText.AssemblyParam)] string assembly,
         [Description("方法定义元数据 token，0x 开头的十六进制，如 0x06000005（取 signature 行尾或 #MEMBER 分隔行的 token；与 memberName 二选一）")] string token = "",
         [Description("成员名子串（忽略大小写；未提供 token 时按成员名定位唯一方法，与 decompile_member 一致）")] string memberName = "",
         [Description("限定在指定类型内按成员名定位，类型全名（格式与 list_types 输出一致；默认空=跨程序集）")] string typeName = "",

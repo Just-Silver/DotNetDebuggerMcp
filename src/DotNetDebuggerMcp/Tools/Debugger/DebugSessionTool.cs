@@ -1,6 +1,7 @@
 using DotNetDebugger.Session;
 using DotNetDebugger.Session.Models;
 using DotNetDebuggerMcp.Configuration;
+using DotNetDebuggerMcp.RuntimeHistory;
 using DotNetDebuggerMcp.Services;
 using ModelContextProtocol.Server;
 
@@ -25,29 +26,44 @@ public static class DebugSessionTool
     /// <param name="timeoutSeconds">等待目标 CLR 启动的秒数上限，默认 30。</param>
     /// <param name="workingDirectory">目标进程工作目录（默认空=目标 exe 所在目录，对齐手动启动 exe）。</param>
     /// <param name="environment">附加环境变量（KEY=VALUE 多行或分号分隔，默认空=继承 server 环境）。</param>
+    /// <param name="agent">是否同时请求 Startup Hook 自动接入运行时 UI Agent（默认 false=纯 CLR 调试不变）。</param>
     /// <param name="cancellationToken">取消令牌（MCP 客户端取消调用时由框架注入）。</param>
     /// <returns>中文结果提示（会话 id、实际工作目录与初始冻结说明）或错误提示。</returns>
     [McpServerTool]
-    [Description("启动并附加一个 .NET 进程进行调试（异步返回，不等停点）。进程冻结在 Main 前的初始同步点——**冻结期间即可直接读栈**（debug_frame 缺省列全部线程），任意 .NET 程序无需启动配合即可从第一行业务代码前调试：设断点（未加载模块自动登记待绑定）后 debug_continue。返回会话 id、实际生效工作目录，进程已冻结在 Main 前（实时状态经 debug_wait 查询）；命中断点后用 debug_wait/debug_frame 查询。")]
+    [Description("启动并附加一个 .NET 进程进行调试（异步返回，不等停点）。进程冻结在 Main 前的初始同步点——**冻结期间即可直接读栈**（debug_frame 缺省列全部线程），任意 .NET 程序无需启动配合即可从第一行业务代码前调试：设断点（未加载模块自动登记待绑定）后 debug_continue。返回会话 id、实际生效工作目录，进程已冻结在 Main 前（实时状态经 debug_wait 查询）；命中断点后用 debug_wait/debug_frame 查询。agent=true 时额外请求 Startup Hook 自动接入运行时 UI Agent（默认 false=纯 CLR 调试不变；不等待 Agent Ready，Hook 预检失败只附诊断，不影响启动/调试）。")]
     public static async Task<string> DebugLaunch(
-        [Description("目标可执行文件路径（可含参数，如 DebugTarget.exe 3 8），相对当前工作目录（必填）。")] string commandLine = "",
+        [Description("目标可执行文件路径（可含参数，如 DebugTarget.exe 3 8；支持带引号路径与 dotnet <dll>），相对当前工作目录（必填）。")] string commandLine,
         [Description("等待目标 CLR 启动的秒数上限，默认 30。")] int timeoutSeconds = 30,
-        [Description("目标进程工作目录（默认空=目标 exe 所在目录——对齐手动启动 exe，目标产物写自己目录）。可显式传目录覆盖（如 Web 应用传其 bin 或 publish 目录）。")] string workingDirectory = "",
-        [Description("附加环境变量，KEY=VALUE 多行或分号分隔（如 ASPNETCORE_ENVIRONMENT=Development;MY_KEY=1；默认空=继承 server 环境）。")] string environment = "",
+        [Description("目标进程工作目录（默认空=目标 exe/dll 所在目录——对齐手动启动，目标产物写自己目录）。可显式传目录覆盖（如 Web 应用传其 bin 或 publish 目录）。")] string workingDirectory = "",
+        [Description("附加环境变量，KEY=VALUE 多行或分号分隔（默认空=继承 server 环境）。DOTNET_STARTUP_HOOKS 路径列表须单独一行，保留列表内分号。")] string environment = "",
+        [Description("是否同时请求 Startup Hook 自动接入运行时 UI Agent（默认 false=纯 CLR 调试保持不变）。需目标 .NET 8+；预检失败只返回诊断，目标仍正常启动/调试。")] bool agent = false,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(commandLine))
             return "请指定目标可执行文件路径（commandLine 必填）。";
-        var exePath = commandLine.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)[0];
-        if (!File.Exists(exePath) && !File.Exists(Path.GetFullPath(exePath)))
-            return $"目标文件不存在：{exePath}（相对当前工作目录解析）。";
 
+        using var injection = agent
+            ? StartupAgentInjection.PrepareForCommandLine(
+                commandLine, workingDirectory, environment, StartupAgentLaunch.ResolveHookPath())
+            : null;
         try
         {
-            var active = await DebugSessionService.Manager.LaunchAndAttachAsync(commandLine, timeoutSeconds, workingDirectory, environment, cancellationToken);
+            var active = await DebugSessionService.Manager.LaunchAndAttachAsync(
+                commandLine,
+                configureStartInfo: injection is null
+                    ? (Action<System.Diagnostics.ProcessStartInfo>?)null
+                    : psi => injection.Configure(psi),
+                onProcessStarted: injection is null
+                    ? (Action<System.Diagnostics.Process>?)null
+                    : process => injection.Bind(process),
+                timeoutSeconds: timeoutSeconds,
+                workingDirectory: workingDirectory,
+                environment: environment,
+                ct: cancellationToken);
             DebugSessionService.Manager.Actions.Log("debug_launch", commandLine, "ok");
-            return $"已启动并附加调试会话。目标 pid={active.ProcessId}：{commandLine}。工作目录：{active.WorkingDirectory}。" +
-                   "进程已冻结在 Main 前（状态 Attaching/Stopped 视事件追赶而定）；用 debug_breakpoint(action=set) 下断点（未加载模块自动待绑定）后 debug_continue 运行。";
+            var text = $"已启动并附加调试会话。目标 pid={active.ProcessId}：{commandLine}。会话 id={active.Session.SessionId}。工作目录：{active.WorkingDirectory}。" +
+                       "进程已冻结在 Main 前（状态 Attaching/Stopped 视事件追赶而定）；用 debug_breakpoint(action=set) 下断点（未加载模块自动待绑定）后 debug_continue 运行。";
+            return injection is null ? text : text + Environment.NewLine + injection.Describe("目标仍按纯调试启动。");
         }
         catch (Exception ex)
         {
@@ -62,9 +78,9 @@ public static class DebugSessionTool
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>中文结果提示或错误提示。</returns>
     [McpServerTool]
-    [Description("附加到已运行的 .NET 进程进行调试。返回目标 pid 与初始状态；附加后进程**冻结**在附加时刻的执行点（非 Main 前——launch 才是冻结在 Main 前），**冻结期间即可直接读栈**（debug_frame 缺省列全部线程）；可设断点（未加载模块自动待绑定）后 debug_continue 运行至停点。若已有活动会话会拒绝（请先 debug_session(action=disconnect)）。")]
+    [Description("附加到已运行的 .NET 进程进行调试。返回目标 pid、会话 id 与初始状态。进程冻结在附加时刻的执行点，冻结期间即可直接读栈（debug_frame 缺省列全部线程）。可设断点后 debug_continue 运行至停点。若已有活动会话会拒绝（请先 debug_session(action=disconnect)）。")]
     public static async Task<string> DebugAttach(
-        [Description("目标进程 id（必填）。")] int processId = 0,
+        [Description("目标进程 id（必填）。")] int processId,
         CancellationToken cancellationToken = default)
     {
         if (processId <= 0)
@@ -74,7 +90,7 @@ public static class DebugSessionTool
         {
             var active = await DebugSessionService.Manager.AttachAsync(processId, cancellationToken);
             DebugSessionService.Manager.Actions.Log("debug_attach", $"pid={processId}", "ok");
-            return $"已附加调试会话。目标 pid={processId}。当前状态：{StateText(active.Buffer.CurrentState)}。" +
+            return $"已附加调试会话。目标 pid={processId}。会话 id={active.Session.SessionId}。当前状态：{StateText(active.Buffer.CurrentState)}。" +
                    "用 debug_wait 查询状态；用 debug_breakpoint(action=set) 下断点后 debug_continue 运行。";
         }
         catch (Exception ex)
@@ -90,33 +106,28 @@ public static class DebugSessionTool
     /// </summary>
     internal static string DescribeAttachFailure(Exception ex)
     {
-        var raw = ex.Message;
-        if (LooksLikeAlreadyAttached(raw) || ex is InvalidOperationException && raw.Contains("已有活动调试会话"))
+        for (Exception? cause = ex; cause is not null; cause = cause.InnerException)
         {
-            if (raw.Contains("已有活动调试会话")) return raw; // 已是可操作中文（带 disconnect 引导），原样返回
-            return $"附加调试失败：目标进程可能已被本服务器或其它调试器附加，或权限不足（管理员进程需同权限）。" +
-                   $"先 debug_session(action=disconnect)（或 action=reset）释放本会话；若为其它调试器占用，需关闭该调试器或重启目标。";
+            var code = unchecked((ClrDebug.HRESULT)cause.HResult);
+            if (code == ClrDebug.HRESULT.CORDBG_E_DEBUGGER_ALREADY_ATTACHED)
+                return "附加调试失败：目标进程已被调试器附加。请核实调试器身份，本宿主的会话可用 debug_session(action=disconnect) 断开。";
+            if (code == ClrDebug.HRESULT.E_ACCESSDENIED)
+                return $"附加调试失败：访问被拒绝，请检查目标进程权限。{ex.Message}";
         }
-        return $"附加调试失败：{raw}";
+        return $"附加调试失败：{ex.Message}";
     }
-
-    /// <summary>判定 HRESULT/COM 文本是否属「进程已被附加/参数无效」类（收敛到具体错误码，避免把无关 COM 失败误导成「需重启目标」）。</summary>
-    private static bool LooksLikeAlreadyAttached(string message)
-        => message.Contains("ERROR_INVALID_PARAMETER", StringComparison.OrdinalIgnoreCase)
-        || message.Contains("0x80070057", StringComparison.OrdinalIgnoreCase)
-        || message.Contains("CORDBG_E", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// 调试会话收尾统一入口：按 action 分派到 disconnect/terminate/reset。
     /// </summary>
-    /// <param name="action">操作类型：disconnect/terminate/reset（默认空=返回合法值提示）。</param>
+    /// <param name="action">操作类型：disconnect/terminate/reset。</param>
     /// <param name="exitCode">目标进程退出码（仅 terminate）。</param>
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>中文结果提示。</returns>
     [McpServerTool]
     [Description("调试会话收尾（action 必填）：disconnect=断开调试、目标继续独立运行 / terminate=强制结束目标进程（默认退出码 0）/ reset=强制释放会话但不杀目标（用于 disconnect 失败或会话状态不一致时收口）。")]
     public static async Task<string> DebugSession(
-        [Description("操作类型：disconnect / terminate / reset（默认空 → 返回合法值提示）。")] string action = "",
+        [Description("操作类型：disconnect / terminate / reset（必填）。")] string action,
         [Description("目标进程退出码（仅 terminate，默认 0）。")] int exitCode = 0,
         CancellationToken cancellationToken = default)
     {
@@ -234,31 +245,32 @@ public static class DebugSessionTool
     /// 查询当前调试会话状态（有无活动会话、会话状态、最近停点）。立即返回，不等停。
     /// 停点时默认附反编译视图上下文（行号=decompile 输出行号；contextLines=0 关闭）。
     /// </summary>
+    /// <param name="active">查询入口确定的活动调试会话。</param>
     /// <param name="contextLines">停点上下文行数预算，默认见 AppConfig（100），0=不附。</param>
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>会话摘要文本。</returns>
     [Description("查询当前调试会话状态：有无活动会话、会话状态（Running/Stopped/Exited…）、最近停点现场（断点/异常/单步）。立即返回，不等停；进程停在断点时先调此工具确认 Stopped 再 debug_frame。停点时默认附反编译视图上下文（当前语句周边代码，行号=decompile 输出行号，contextLines 可调/0 关闭）。")]
     internal static async Task<string> DebugState(
+        ActiveDebugSession active,
         [Description(ToolParameterText.ContextLinesParam)] int contextLines = AppConfig.DefaultStopContextBudgetLines,
         CancellationToken cancellationToken = default)
     {
-        var active = DebugSessionService.Manager.Active;
-        if (active is null)
-            return "当前无活动调试会话。先用 debug_launch / debug_attach 建立会话。";
-
+        cancellationToken.ThrowIfCancellationRequested();
         var buffer = active.Buffer;
-        var info = DebugSessionService.Manager.GetInfo();
+        var state = buffer.CurrentState;
+        var stop = buffer.LastStop;
+        RuntimeEvidence.RecordClr(active, "clr-state", null, new { State = state, Stop = stop });
         var lines = new List<string>
         {
-            active.ProcessId > 0 ? $"目标 pid: {active.ProcessId}" : $"目标: {info?.TargetDescription ?? "?"}",
-            $"会话状态: {StateText(buffer.CurrentState)}",
-            $"最近停点: {StopText(buffer.LastStop)}",
+            $"目标 pid: {active.ProcessId}，会话 id={active.Session.SessionId}",
+            $"会话状态: {StateText(state)}",
+            $"最近停点: {StopText(stop)}",
         };
-        var context = buffer.CurrentState == DotNetDebugger.Engine.Models.DebugSessionState.Stopped
-            ? await StopContextRenderer.RenderAsync(active, contextLines)
+        var context = state == DotNetDebugger.Engine.Models.DebugSessionState.Stopped
+            ? await StopContextRenderer.RenderAsync(active, contextLines, cancellationToken)
             : null;
         if (context is not null) lines.Add(context);
-        var traces = TracesText(buffer);
+        var traces = TracesText(active);
         if (traces is not null) lines.Add(traces);
         var conditionFailures = ConditionFailuresText(buffer);
         if (conditionFailures is not null) lines.Add(conditionFailures);
@@ -296,32 +308,27 @@ public static class DebugSessionTool
     }
 
     /// <summary>取走并格式化 trace 轨迹（P5；无则 null）。消费式：读走即清，防重复吐给 agent。</summary>
-    internal static string? TracesText(SessionEventBuffer buffer)
+    internal static string? TracesText(ActiveDebugSession active)
     {
-        var traces = buffer.ConsumeTraces(out var dropped);
+        var traces = active.Buffer.ConsumeTraces(out var dropped);
         if (traces.Count == 0) return null;
+        RuntimeEvidence.RecordClr(active, "clr-trace", null, new { Traces = traces, Dropped = dropped });
         return RenderTraceBlock(traces, dropped);
     }
 
-    /// <summary>渲染 trace 轨迹块（纯函数：DB1 变量行按 名+内容 脱敏，命中在段头附「（含已脱敏值）」）。</summary>
+    /// <summary>将已采集的 trace 轨迹按时间顺序显示。</summary>
     internal static string RenderTraceBlock(IReadOnlyList<DotNetDebugger.Engine.Models.TraceHitPayload> traces, int dropped)
     {
         var sb = new System.Text.StringBuilder();
-        var redacted = false;
         var index = 0;
         foreach (var t in traces)
         {
             index++;
             sb.Append($"{Environment.NewLine}  [{index}] {t.UtcTimestamp.LocalDateTime:HH:mm:ss.fff} id={t.BreakpointId} top={t.TopFrame?.ToString() ?? "?"}");
             foreach (var v in t.Variables)
-            {
-                var (valueText, hit) = SensitiveValueRedactor.Redact(v.Name, v.Display);
-                if (hit) redacted = true;
-                sb.Append($"{Environment.NewLine}      [{v.Scope}] {v.Name ?? $"slot{v.Slot}"} = {valueText}");
-            }
+                sb.Append($"{Environment.NewLine}      [{v.Scope}] {v.Name ?? $"slot{v.Slot}"} = {v.Display}");
         }
         var header = $"trace 轨迹（{traces.Count} 条，旧→新{(dropped > 0 ? $"；因环形上限已丢弃最早 {dropped} 条" : "")}）";
-        if (redacted) header += "（含已脱敏值）";
         return header + ":" + sb;
     }
 
@@ -342,11 +349,7 @@ public static class DebugSessionTool
         if (stop is null) return "（无）";
         var text = $"{stop.Kind} thread={stop.ThreadId} top={stop.TopFrame} reason={stop.Reason}";
         if (!string.IsNullOrEmpty(stop.Message))
-        {
-            // P0-1：停点 message 按内容形态脱敏（name=null，仅内容判定）；普通消息原样。
-            var (message, _) = SensitiveValueRedactor.Redact(null, stop.Message);
-            text += $" message=\"{message}\"";
-        }
+            text += $" message=\"{stop.Message}\"";
         return text;
     }
 }

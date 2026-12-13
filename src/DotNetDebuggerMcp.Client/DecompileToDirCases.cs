@@ -25,9 +25,8 @@ public static class DecompileToDirCases
         new ToolCallCase("decompile_to_dir", "timeoutSeconds（自定义超时）",
             new Dictionary<string, object?> { ["assembly"] = dll, ["outputDir"] = Path.Combine(outDir, "timeout"), ["timeoutSeconds"] = 120 },
             ExpectedContains: "已写入", MustNotContain: "at System"),
-        // 缺 outputDir：返回「请指定 outputDir」校验提示
-        new ToolCallCase("decompile_to_dir", "缺 outputDir（应返回校验提示）",
+        new ToolCallCase("decompile_to_dir", "缺少 outputDir 返回 MCP 工具错误",
             new Dictionary<string, object?> { ["assembly"] = dll },
-            ExpectedContains: "请指定 outputDir", MustNotContain: "at System", ExpectSuccess: false),
+            MustNotContain: "at System", ExpectSuccess: false),
     };
 }

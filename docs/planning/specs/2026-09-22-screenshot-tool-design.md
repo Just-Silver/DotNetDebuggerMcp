@@ -1,5 +1,7 @@
 # screenshot 截图工具设计（2026-09-22）
 
+> **已被 D35 取代（2026-12-07）**：WGC/GDI、桌面/显示器/前台/外部窗口截图与 `SharpSight.Capture` 不再实施；仅保留已注入 Agent 的 WPF/Avalonia 原生窗口/元素截图。本文仅保留为历史记录。
+>
 > 目标：为多态模型提供**独立于调试会话**的截图 MCP 工具，用于 GUI 观察与自动化冒烟。
 > 状态：**三轮审查通过（第三轮 Approved 终轮验收）**——逐节评审 + Round1（3 阻断 5 建议）+ 自审 7 处 + Round2（4 阻断 4 建议）+ Round3 Approved（含 3 条 advisory 已落档）+ PackAsTool 打包 spike 实证（2026-09-22）；按用户授权转 writing-plans。
 

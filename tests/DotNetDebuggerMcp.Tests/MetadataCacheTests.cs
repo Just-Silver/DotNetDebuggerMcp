@@ -44,6 +44,42 @@ public class MetadataCacheTests
     }
 
     [Fact]
+    public void RunMetadata_降级诊断_缓存命中仍保留()
+    {
+        Init();
+        try
+        {
+            var produceCalls = 0;
+            var degradedCalls = 0;
+            string Call() => ToolExecutor.RunMetadata(SamplesDll, "degraded-sig", "",
+                new FormatContext(SamplesDll, "测试"),
+                _ =>
+                {
+                    produceCalls++;
+                    return new List<string> { "a" };
+                }, default,
+                degradedProvider: () =>
+                {
+                    degradedCalls++;
+                    return 2;
+                });
+
+            var first = Call();
+            var second = Call();
+
+            Assert.Equal(1, produceCalls); // 二次命中不回源
+            Assert.Equal(1, degradedCalls); // 诊断随条目保存，命中不重复扫描
+            Assert.Contains("本结果含 2 处降级解析", first);
+            Assert.Contains("本结果含 2 处降级解析", second); // 命中分支不得丢降级警告
+            Assert.Contains("缓存:   命中", second);
+        }
+        finally
+        {
+            AppServices.ResetForTest();
+        }
+    }
+
+    [Fact]
     public void RunMetadata_错误提示_原样返回且不入缓存()
     {
         Init();

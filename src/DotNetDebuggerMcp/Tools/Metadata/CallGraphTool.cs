@@ -33,7 +33,7 @@ public static class CallGraphTool
     [McpServerTool]
     [Description("输出双向方法体调用关系清单（元数据秒回，不反编译）：类型级给出本类型调用的内部/外部类型（includeExternal=true）与调用本类型的类型。提供 token 时收敛为反向定位调用该方法的成员。正向展开并反编译被调成员体用 call_sequence；签名级引用用 dependencies。")]
     public static Task<string> CallEdges(
-        [Description(ToolParameterText.AssemblyParam)] string assembly = "",
+        [Description(ToolParameterText.AssemblyParam)] string assembly,
         [Description("类型全名（必填；提供 token 时可不填），格式与 list_types 输出一致")] string typeName = "",
         [Description("方法元数据 token（取 signature 行尾或 #MEMBER 分隔行的 token，如 0x06000005）：按 token 反向定位调用该具体方法的成员，输出 类型全名::成员签名 调用点行；提供时 typeName 可不填、includeExternal 忽略。默认空=类型级双向调用关系")] string token = "",
         [Description(ToolParameterText.IncludeExternalParam)] bool includeExternal = false,

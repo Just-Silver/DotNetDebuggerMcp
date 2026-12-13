@@ -8,11 +8,11 @@ public sealed record TimelineRow(DateTimeOffset Utc, long Seq, string Tag, strin
 /// <summary>
 /// 统一时间线行渲染：三源（目标日志 ProcessOutputCapture / 调试事件历史 SessionEventBuffer / agent 动作 AgentActionLog）
 /// 合并（时间主序；同毫秒用 TagRank+Seq 稳定次序），filter/kind/maxLines 后返回统一行。纯内存归并，无后台任务。
-/// 行文本格式：[HH:mm:ss.fff] tag 内容（tag 两字母：log/act/bp/step/exc/skip/trc/state/engine）。
+/// 行文本格式：[HH:mm:ss.fff] tag 内容（tag 两字母：log/act/bp/step/exc/skip/obs/trc/state/engine）。
 /// </summary>
 public static class DebugTimeline
 {
-    private static readonly string[] TagOrder = ["log", "act", "bp", "step", "exc", "skip", "trc", "state", "engine"];
+    private static readonly string[] TagOrder = ["log", "act", "bp", "step", "exc", "skip", "obs", "trc", "state", "engine"];
 
     public static IReadOnlyList<TimelineRow> Build(
         IReadOnlyList<ProcessOutputLine> logs, IReadOnlyList<DebugEvent> history,
@@ -25,7 +25,7 @@ public static class DebugTimeline
         if (kind is "all" or "act")
             foreach (var a in actions)
                 rows.Add(new TimelineRow(a.UtcTimestamp, a.Sequence, "act", $"{a.Tool} {a.ArgsSummary}".Trim()));
-        if (kind is "all" or "bp" or "step" or "exc" or "skip" or "trc" or "state" or "engine")
+        if (kind is "all" or "bp" or "step" or "exc" or "skip" or "obs" or "trc" or "state" or "engine")
             foreach (var e in history)
             {
                 var tag = TagOf(e.Kind);
@@ -50,6 +50,7 @@ public static class DebugTimeline
         DebugEventKind.StepCompleted => "step",
         DebugEventKind.ExceptionHit => "exc",
         DebugEventKind.ExceptionSkipped => "skip",
+        DebugEventKind.ExceptionObserved => "obs",
         DebugEventKind.TraceHit => "trc",
         DebugEventKind.SessionStateChanged => "state",
         DebugEventKind.EngineLog => "engine",
@@ -65,6 +66,10 @@ public static class DebugTimeline
         DebugEventKind.ExceptionHit when e.Payload is ExceptionHitPayload ex =>
             $"exception {ex.ExceptionType}" + (string.IsNullOrEmpty(ex.Message) ? "" : $": {ex.Message}") + $" @ {Loc(ex.TopFrame)}",
         DebugEventKind.ExceptionSkipped when e.Payload is ExceptionSkippedPayload sk => $"skip {sk.ExceptionType}（过滤器放行）",
+        DebugEventKind.ExceptionObserved when e.Payload is ExceptionObservedPayload observed =>
+            $"{observed.Phase} {observed.ExceptionType} (t={observed.ThreadId})"
+            + (observed.TopFrame is null ? "" : $" @ {Loc(observed.TopFrame)}")
+            + (observed.EvidenceError is null ? "" : "（证据读取失败，详见 debug_exceptions action=status）"),
         DebugEventKind.TraceHit when e.Payload is TraceHitPayload th =>
             $"bp{th.BreakpointId} t={th.ThreadId} {string.Join(" ", th.Variables.Take(3).Select(v => $"{v.Scope}.{v.Name ?? "slot" + v.Slot}={v.Display}"))}" + (th.Variables.Count > 3 ? " …" : ""),
         DebugEventKind.EngineLog when e.Payload is EngineLogPayload el => $"[{el.Level}] {el.Message}",

@@ -8,7 +8,7 @@ using System.Text;
 namespace DotNetDebuggerMcp.Tools.Debugger;
 
 /// <summary>
-/// 调试时间线工具：目标日志（log）+ 调试事件（bp/step/exc/skip/trc/state/engine）+ agent 动作（act）
+/// 调试时间线工具：目标日志（log）+ 调试事件（bp/step/exc/skip/obs/trc/state/engine）+ agent 动作（act）
 /// 三源按时间归并输出，供复盘「先 A 日志 → 命中 B 断点 → agent 改值 → 再 C 异常」因果链。
 /// </summary>
 [McpServerToolType]
@@ -20,29 +20,33 @@ public static class DebugTimelineTool
     /// contains 子串过滤（忽略大小写）；kind 按源筛选。
     /// </summary>
     [McpServerTool]
-    [Description("查看当前会话的日志+事件+agent 动作统一时间线（按时间对齐复盘）。三源：目标输出（log，仅 launch）、调试事件（bp/step/exc/skip/trc/state/engine）、agent 动作（act）。lines 取最近 N 条（默认 100）；contains 子串过滤；kind 按源筛选。")]
+    [Description("查看当前会话的日志+事件+agent 动作统一时间线（按时间对齐复盘）。三源：目标输出（log，仅 launch）、调试事件（bp/step/exc/skip/obs/trc/state/engine；obs=显式开启后记录的异常阶段观察，不暂停进程）、agent 动作（act）。lines 取最近 N 条（默认 100）；contains 子串过滤；kind 按源筛选。")]
     public static async Task<string> DebugTimeline(
         [Description("取最近 N 条（默认 100）。")] int lines = 100,
         [Description("子串过滤（忽略大小写），只保留文本含该子串的行。")] string contains = "",
-        [Description("按源筛选：all/log/act/bp/step/exc/skip/trc/state/engine。")] string kind = "all",
+        [Description("按源筛选：all/log/act/bp/step/exc/skip/obs/trc/state/engine。obs=显式开启的非暂停异常观察。")]
+        string kind = "all",
         CancellationToken cancellationToken = default)
     {
         var active = DebugSessionService.Manager.Active;
         if (active is null) return "当前无活动调试会话。先用 debug_launch / debug_attach 建立会话。";
-        var validKinds = new[] { "all", "log", "act", "bp", "step", "exc", "skip", "trc", "state", "engine" };
+        var validKinds = new[] { "all", "log", "act", "bp", "step", "exc", "skip", "obs", "trc", "state", "engine" };
         var kindNorm = kind.Trim().ToLowerInvariant();
         if (!validKinds.Contains(kindNorm))
             return $"kind 无效：{kind}（可选 {string.Join("/", validKinds)}）。";
         var n = Math.Clamp(lines <= 0 ? 100 : lines, 1, 1000);
 
         var logs = active.Output?.Snapshot() ?? Array.Empty<DotNetDebugger.Session.ProcessOutputLine>();
-        var history = active.Buffer.SnapshotHistory();
+        var history = active.Buffer.SnapshotHistory(out var evictedCount);
         var actions = active.Actions.Snapshot();
         var rows = DotNetDebugger.Session.DebugTimeline.Build(logs, history, actions, n, contains, kindNorm);
 
         var sb = new StringBuilder();
         var target = active.ProcessId > 0 ? $"目标 pid={active.ProcessId}" : "目标 ?";
-        sb.Append($"时间线 {target}（共 {logs.Count} 日志 / {history.Count} 事件 / {actions.Count} 动作 → 显示 {rows.Count} 行）:");
+        sb.Append($"时间线 {target}（保留 {logs.Count} 日志 / {history.Count} 事件 / {actions.Count} 动作");
+        if (evictedCount > 0)
+            sb.Append($"；事件历史已淘汰 {evictedCount} 条");
+        sb.Append($" → 显示 {rows.Count} 行）:");
         if (rows.Count > 0)
         {
             sb.AppendLine();

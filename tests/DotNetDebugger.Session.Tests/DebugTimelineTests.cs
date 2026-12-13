@@ -54,10 +54,12 @@ public sealed class DebugTimelineTests
             new("s", 5, T("2026-09-09T12:00:06"), DebugEventKind.ExceptionSkipped, new ExceptionSkippedPayload(8, "System.IO.IOException", "noise")),
             new("s", 6, T("2026-09-09T12:00:07"), DebugEventKind.TraceHit, new TraceHitPayload(5, 8, T("2026-09-09T12:00:07"), null, [])),
             new("s", 7, T("2026-09-09T12:00:08"), DebugEventKind.EngineLog, new EngineLogPayload("info", "engine-hello")),
+            new("s", 8, T("2026-09-09T12:00:08.500"), DebugEventKind.ExceptionObserved,
+                new ExceptionObservedPayload(8, "System.ArgumentException", "bad argument", null, ExceptionPhase.CatchHandlerFound)),
         };
         var actions = new[] { new AgentAction(1, T("2026-09-09T12:00:09"), "debug_wait", "", "running") };
 
-        foreach (var kind in new[] { "log", "act", "bp", "step", "exc", "skip", "trc", "state", "engine" })
+        foreach (var kind in new[] { "log", "act", "bp", "step", "exc", "skip", "trc", "state", "engine", "obs" })
         {
             var rows = DebugTimeline.Build(logs, history, actions, maxLines: 100, kind: kind);
             Assert.NotEmpty(rows);
@@ -65,6 +67,11 @@ public sealed class DebugTimelineTests
         }
         // 全量：三源总数
         Assert.Equal(logs.Length + history.Length + actions.Length, DebugTimeline.Build(logs, history, actions, maxLines: 100).Count);
+        var observed = DebugTimeline.Build([], history, [], kind: "obs");
+        Assert.Single(observed);
+        Assert.Contains("CatchHandlerFound", observed[0].Text, StringComparison.Ordinal);
+        Assert.Contains("System.ArgumentException", observed[0].Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("bad argument", observed[0].Text, StringComparison.Ordinal);
     }
 
     [Fact]

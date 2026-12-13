@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- SH-F03：已安装当前 SharpSight.Agent.Avalonia、但不调用显式初始化的真实 Avalonia 11.3 目标。
+       passive：仅加载 Agent 程序集；explicit / explicit-fail：主动接入（后者先占住默认管道制造 IPC 失败）。
+       MainWindow 从不 Show，不抢占前台。 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>ShF03.AvaloniaReferenced</AssemblyName>
+    <RootNamespace>ShF03.AvaloniaReferenced</RootNamespace>
+    <AvaloniaVersion Condition="'$(AvaloniaVersion)' == ''">11.3.0</AvaloniaVersion>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Desktop" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
+    <ProjectReference Include="..\..\..\src\SharpSight.Agent.Avalonia\SharpSight.Agent.Avalonia.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../AvaloniaSample/App.cs" Link="App.cs" />
+    <Compile Include="../AvaloniaSample/MainWindow.cs" Link="MainWindow.cs" />
+    <Compile Include="../VisualProbes/AvaloniaVisualProbes.cs" Link="VisualProbes/AvaloniaVisualProbes.cs" />
+  </ItemGroup>
+
+</Project>

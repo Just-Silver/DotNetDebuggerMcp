@@ -3,22 +3,18 @@ using System.Text;
 namespace DotNetDebuggerMcp.Configuration;
 
 /// <summary>
-/// MCP 握手 <c>ServerInstructions</c> 的按能力族拼装：只注入**已启用族**的触发条件与使用约定。
-/// <para>为什么按族拼装：握手是 agent 判断「何时该用本服务器」的唯一通道，客户端常只注入握手、工具目录会被截断；
-/// 未启用的族必须在握手里**完全不出现**（工具名、触发词、约定都不提），否则 agent 会把不存在的能力当作可用
-/// （护栏 <c>DotNetDebuggerMcpCmdTests.握手_启用族出现_未启用族不出现</c>）。</para>
+/// MCP 握手 <c>ServerInstructions</c> 的拼装。
 /// <para>各块之间空行分隔（Markdown 段落），内部统一用 \n 换行；面向 agent，必须简短（常驻上下文且过长会被截断）。</para>
 /// </summary>
 internal static class HandshakeText
 {
-    /// <summary>服务器简介段（按族动态列出能力）。</summary>
     private const string IntroHeader = "## 服务器简介\n\n";
     private const string IntroLead = "本服务器面向 .NET 程序集与进程，";
 
     private const string IntroDecompile = "**反编译/静态分析**（程序集还原为 C#、探查类型/成员/调用关系）";
     private const string IntroDebug = "**动态调试**（启动/附加进程，断点、单步、栈/变量实时值，现场改值）";
-    private const string IntroUi = "**UI 自动化**（UIA 语义操控桌面控件）";
-    private const string IntroScreenshot = "**视觉/监视**（截图）";
+    private const string IntroUi = "**UI 调试**（仅 WPF/Avalonia 进程内 Agent：控件树、属性、绑定和交互；`ui_launch` 可配置 Startup Hook 自动接入）";
+    private const string IntroScreenshot = "**原生截图**（仅 WPF/Avalonia 进程内 Agent）";
 
     private const string IntroTail = "；反编译与调试引擎均内置，无需外部工具。";
 
@@ -29,22 +25,36 @@ internal static class HandshakeText
         "- **当需要查看 .NET 程序集（.dll/.exe，含无源码或第三方）的 C# 源码、类型结构、成员签名、字符串、调用/引用关系时**，使用反编译与静态分析工具（可先列类型/查签名定位，再按需反编译）。\n";
     private const string UseDebug =
         "- **当需要弄清程序运行期行为（为何抛异常、某条件分支是否执行、变量当前值、调用路径）时**，使用动态调试：反编译定位目标方法取 token → 下断点 → 运行至命中 → 观察调用栈与变量 → 单步；想省去反复设断点可直接 debug_run_to 运行到目标位置。\n" +
+        "- 异常断点 `debug_exceptions(action=set)` 会在匹配的 first-chance 异常处暂停目标；`action=observe` 显式启用有界异常阶段观察，不暂停进程，`status` 查询当前配置和已捕获事件。日志中的异常文本不等同于 CLR 异常事件。\n" +
+        "- debug_launch 传 commandLine，debug_attach 传 processId。用 debug_wait 核对会话状态，取消只结束等待。debug_session 传 action 收尾。debug_set 仅写入原停点。若提示未执行，先重新确认停点和目标。若为 OutcomeUnknown，先核对原会话、停点和实际值，勿直接重试。\n" +
         "- **当需要验证某个运行期假设（强制走某分支 / 置空 / 换引用）时**，停点后用 debug_set 改写现场变量或字段再继续；取表达式值用 debug_evaluate、下钻对象结构用 debug_object、复盘整段经过用 debug_timeline。\n";
+    private const string UseDebugAgentIntegration =
+        "- **需要在调试目标上同时自动接入运行时 UI Agent 时**，debug_launch 传 agent=true（默认 false=纯调试）；Hook 预检失败只附诊断，不影响启动与调试。\n";
     private const string UseUiLead =
-        "- **当需要操作桌面 GUI 到某状态（点按钮 / 勾选 / 切下拉 / 填输入框 / 滚动）时**，使用 UI 自动化工具 ui_find（列控件与能力）→ ui_action/ui_input（语义动作/写值）→ ui_wait（等状态变化）→ ui_get（读值）；语义动作走 UIA pattern，ui_input 默认会失焦提交（把焦点移出控件，让 WPF 等失焦绑定的应用真正收到值，会激活目标窗口；不想动焦点传 commit=false）";
-    // 跨族引用（debug_attach / debug_* / 截图 / ui_find）只在对应族也启用时出现——否则会指向未注册的工具（spec §8.1/§8.6）。
-    private const string UseUiTailNoDebug = "。单次 UIA 调用默认 5s 护栏，目标响应慢时用 timeoutSeconds 调大（超时≠环境 UIA 不可用）。目标无 Invoke/SelectionItem（如部分 WPF-UI 导航项）时可显式 ui_action clickPoint=true 走真实点击——会先把目标窗口带到前台、移动光标点击，性能类排查勿用。\n";
-    private const string UseUiObserveNoDebug = "- **注意观测扰动**：ui_* 会向目标进程注入 UI Automation 客户端、可能改变其性能特征；性能/卡顿类排查请勿依赖 ui_*。\n";
-    private const string UseUiObserveWithScreenshot = "- **注意观测扰动**：ui_* 会向目标进程注入 UI Automation 客户端、可能改变其性能特征；性能/卡顿类排查请优先用 debug_* + 截图。\n";
+        "- **需要查找、读取或操作已注入 Agent 的 WPF/Avalonia 控件时**，先用 ui_instances 发现目标，再用 ui_find 查看控件与能力（tree=visual/logical/semantic；allRoots=true 枚举多窗口/Popup；副作用 index 必须带 frameId）。发现记录不等于已验证连接；缺少记录不能证明未注入。\n- 需要让未改造应用自动接入 Agent 时，用 ui_launch 普通启动（配置 Startup Hook，不附加 CLR 调试器、不等待 Agent Ready）；Hook 预检失败时应用仍会启动并返回诊断，启动后用 ui_instances 确认。";
+    private const string UseUiActions = "\n- ui_action 优先用 ui_find 的 node 精确定位。控件语义、command、raise-click 各有独立含义，command 的截止/取消检查只到进入 Execute 前，进入应用回调后超时只停止等待。ExecuteReturned 只确认命令调用返回；Dispatched 只确认派发。ui_input 写属性并可提交绑定，不模拟键盘或失焦。动作日志保留输入预览，绑定更新失败可能返回异常原文。可能改变前台/真实焦点的操作需 allowForegroundChange=true。请用 ui_get/ui_wait 核验业务状态；OutcomeUnknown 先查实际状态，不要直接重试。\n" +
+        "- 需要等待控件出现/消失、属性等于期望值或相对基线变化时，用 ui_wait。宿主轮询短采样，只有完整扫描零匹配才确认消失。超时结果区分已知未满足与 Unknown，并保留最后一次有效样本。\n";
+    private const string UseUiBinding =
+        "- **需要检查控件属性的绑定来源、当前值与验证错误时**，用 ui_binding_inspect（node=instanceId:nodeId + property）读取框架公开证据。\n" +
+        "- **需要显式更新绑定或观察属性变化时**：ui_binding_update 只接受 direction=source|target，有业务副作用，Dispatched 只表示更新请求已派发，用 ui_get/ui_wait 核验业务完成。ui_property_watch 一次有界可取消调用，修改者缺少证据时为 Unknown，采集结束后查看退订状态。旧 Agent 缺少这些能力时返回 Unsupported。\n" +
+        "- **需要查询应用运行期间发生过的绑定错误时**，用 ui_binding_errors。先以 action=start 启用，再查询采集状态和有界历史，可用 next cursor 增量读取。WPF 沿用现有 trace 配置并接收绑定声明启用的 Validation.Error。Avalonia 启用时需避免应用同时替换日志 sink。当前状态用 ui_binding_inspect 确认。\n";
+    private const string UseUiRuntimeLogs =
+        "- **需要查询 Agent 实际接收到的进程内框架日志时**，用 ui_runtime_logs(action=start/query/stop)；按时间、级别、类别、来源与文本过滤有界内存历史。采集仅覆盖公开日志通道，不能代表目标应用全部日志；不改应用日志配置。\n";
+    private const string UseUiCoordinates = "- **需要查应用内坐标实际命中哪个控件时**，用 ui_find 的 node 引用调用 ui_hit_test。Avalonia 的 ui_wheel_event 将命中节点作为 expectedHit，实时复核一致后派发一次滚轮路由事件。\n";
+    private const string UseUiVisualDiagnostics =
+        "- **需要当前 UI 布局或样式证据时**，用 ui_find 的完整 node 调用 ui_layout（父级 DIP 布局槽、测量和排列）、ui_property_source（优先级与被动值）、ui_appearance（style/template/theme）或 ui_resource_declarations（精确字符串 Key 声明）。样式、模板和资源的 scan.isComplete、scan.gaps 说明范围内的扫描覆盖，缺省布局字段和优先级表示未知或不适用。style 可按 Setter 属性名筛选，Avalonia template 可按已有节点名称筛选。查询不会强制布局、应用模板或主动求值资源；可能初始化框架系统缓存或空集合。\n";
+    private const string UseUiRuntimeObjects =
+        "- **需要查看控件 DataContext、运行时对象成员或取值时**：ui_datacontext 读控件与父级 DataContext 证据并返回对象引用；ui_object_inspect 用节点或对象引用查看元数据（非求值），输出运行时代码身份和根类型磁盘关联；ui_object_read 用对象引用显式读取成员或分页读取集合；ui_object_watch 有界观察（node↔datacontext、reference↔property/collection）并另列退订状态。\n"
+        + "- 命令诊断用 ui_command_inspect（默认只发现，canExecute 显式调用 CanExecute，prepareExecution 准备一次性票据。WPF 按名称主动检查可能调用自定义 Getter，消费票据重核会重复读取。Getter 与 CanExecute 均可能有业务副作用）。ui_command_execute 只消费票据且 instance 必填。节点命令要求控件及适用的路由目标仍在有效 UI 根。票据约 1 分钟有效、同一张只消费一次。TicketUnavailable 只确认本次消费没有调用 Execute，不能判断此前请求的结果。新票据是新的业务执行、不幂等，OutcomeUnknown 先用 ui_get/ui_wait 独立核验业务状态，不要自动重新签发再执行。ExecuteReturned 仅表示 Execute 返回、不代表业务完成。失败时查看阶段、异常类型和可安全读取的消息。票据不进日志。\n";
     private const string UseScreenshot =
-        "- **当需要观察 GUI 窗口/屏幕画面（看控件状态、布局冒烟）时**，调用 screenshot 截图：可按全屏/指定显示器（副屏）/窗口（pid、标题、前台、句柄）/窗口客户区/屏幕区域/UIA 单个元素寻址，返回图片；头部给出 原点/帧 坐标元数据（图像为原生 1:1，本服务器不做缩放），可选叠加光标（includeCursor），图片过大会改为落盘返回路径。寻址参数不确定时先列清单：显示器用 `screenshot(mode=list-displays)`、可见窗口用 `screenshot(mode=list-windows)`（hwnd/标题/pid，不限 .NET 进程）。\n";
+        "- **需要观察 WPF/Avalonia 窗口或元素的框架渲染时**，用 screenshot 原生渲染，按 Agent 的 instance 或目标 pid 寻址。返回同源 PNG（内联或落盘）和图像原点；原生子表面等独立渲染内容可能不在图中。没有可用 Agent 或渲染失败时，不切换截图来源。\n";
     private const string UseScreenshotElementUi = "- 按控件截图先 `ui_find` 取 index/名与帧号；`ui_find` 输出的 `帧: frameId=N` 可回传给 `ui_action`/`ui_input`/`ui_get` 与 screenshot，用于拦截引用旧画面的操作。\n";
 
     private const string ToolListPrefix = "具体工具清单见 MCP 工具目录（";
     private const string ToolListDecompile = "`decompile` 等语义前缀，静态工具另有 `signature`/`list_types`/`call_*`/`hierarchy`/`dependencies`/`interface_usage`/`field_access`/`search_literals`";
     private const string ToolListDebug = "调试 `debug_*`";
-    private const string ToolListUi = "UI `ui_*`";
-    private const string ToolListScreenshot = "视觉 `screenshot`（含 `mode=list-displays` / `list-windows` 只读清单）";
+    private const string ToolListUi = "UI `ui_*`（含 `ui_instances` 实例发现与 `ui_launch` 启动注入）";
+    private const string ToolListScreenshot = "原生截图 `screenshot`";
     private const string ToolListSuffix = "）。\n";
 
     private const string ConventionStatic =
@@ -54,72 +64,38 @@ internal static class HandshakeText
     private const string ConventionDebugFrozen =
         "attach/launch 后进程即冻结，可直接读栈。";
 
+    /// <summary>UI 段中「可独立用 debug_attach 调试 CLR」的补充句。</summary>
+    private const string UseUiDebugIndependent = "可独立用 debug_attach 调试 CLR；进程暂停时不会自动 debug_continue。";
+
     /// <summary>
-    /// 按启用族拼装握手文本。<paramref name="enabled"/> 为 <see cref="FeatureFamily.None"/> 时**不注入能力简介**
-    /// （连「## 何时使用」也不出现），只返回空串——由调用方决定是否再拼更新报告段。
+    /// 组装握手文本：能力族恒全量注入；<paramref name="updateReport"/> 非空时以空行分隔追加
+    /// （「## 更新状态」段自带标题，由 <see cref="UpdateCheck.EnvironmentChecker"/> 组装）。
     /// </summary>
-    internal static string Build(FeatureFamily enabled, string? updateReport)
+    internal static string Build(string? updateReport)
     {
         var sb = new StringBuilder();
-        if (enabled != FeatureFamily.None)
-        {
-            sb.Append(IntroHeader).Append(IntroLead).Append(JoinFamilies(enabled)).Append(IntroTail);
-            sb.Append(UseHeader);
-            if (enabled.HasFlag(FeatureFamily.Decompile)) sb.Append(UseDecompile);
-            if (enabled.HasFlag(FeatureFamily.Debug)) sb.Append(UseDebug);
-            if (enabled.HasFlag(FeatureFamily.Ui)) sb.Append(BuildUseUi(enabled));
-            if (enabled.HasFlag(FeatureFamily.Screenshot)) sb.Append(BuildUseScreenshot(enabled));
-            sb.Append('\n').Append(BuildToolList(enabled));
-            sb.Append(ConventionHeader).Append(BuildConvention(enabled));
-        }
-        if (!string.IsNullOrEmpty(updateReport))
-        {
-            if (sb.Length > 0) sb.Append("\n\n");
-            sb.Append(updateReport);
-        }
+        sb.Append(IntroHeader).Append(IntroLead)
+            .Append(IntroDecompile).Append('、').Append(IntroDebug).Append('、').Append(IntroUi).Append('、').Append(IntroScreenshot)
+            .Append(IntroTail);
+        sb.Append(UseHeader);
+        sb.Append(UseDecompile);
+        sb.Append(UseDebug);
+        sb.Append(UseDebugAgentIntegration);
+        sb.Append(UseUiLead).Append(UseUiDebugIndependent);
+        sb.Append(UseUiActions);
+        sb.Append(UseUiBinding);
+        sb.Append(UseUiRuntimeLogs);
+        sb.Append(UseUiVisualDiagnostics);
+        sb.Append(UseUiCoordinates);
+        sb.Append(UseUiRuntimeObjects);
+        sb.Append(UseScreenshot).Append(UseScreenshotElementUi);
+        sb.Append("- **需要复查当前宿主已采集的运行时证据时**，用 `runtime_history` 按运行实例、类型或时间查索引，再按 id 取原件。操作目标前须重新取得当前实例和引用。\n");
+        sb.Append('\n').Append(ToolListPrefix)
+            .Append(ToolListDecompile).Append('，').Append(ToolListDebug).Append('，').Append(ToolListUi).Append('，').Append(ToolListScreenshot)
+            .Append(ToolListSuffix);
+        sb.Append(ConventionHeader).Append(ConventionStatic).Append(ConventionDebugFrozen).Append(ConventionDebug);
+
+        if (!string.IsNullOrEmpty(updateReport)) sb.Append("\n\n").Append(updateReport);
         return sb.ToString();
-    }
-
-    /// <summary>按族列出工具前缀（只列已启用族，避免未启用族的工具名泄漏进握手）。</summary>
-    private static string BuildToolList(FeatureFamily enabled)
-    {
-        var parts = new List<string>(4);
-        if (enabled.HasFlag(FeatureFamily.Decompile)) parts.Add(ToolListDecompile);
-        if (enabled.HasFlag(FeatureFamily.Debug)) parts.Add(ToolListDebug);
-        if (enabled.HasFlag(FeatureFamily.Ui)) parts.Add(ToolListUi);
-        if (enabled.HasFlag(FeatureFamily.Screenshot)) parts.Add(ToolListScreenshot);
-        return ToolListPrefix + string.Join("，", parts) + ToolListSuffix;
-    }
-
-    /// <summary>使用约定：静态约定恒在；调试约定只在调试族启用时出现。</summary>
-    private static string BuildConvention(FeatureFamily enabled)
-        => enabled.HasFlag(FeatureFamily.Debug)
-            ? $"{ConventionStatic}{ConventionDebugFrozen}{ConventionDebug}"
-            : ConventionStatic;
-
-
-    /// <summary>ui 段：仅当 debug / screenshot 也启用时才引用它们（否则会指向未注册的工具）。</summary>
-    private static string BuildUseUi(FeatureFamily enabled)
-    {
-        var sb = new StringBuilder(UseUiLead);
-        if (enabled.HasFlag(FeatureFamily.Debug)) sb.Append("，且不要求活动调试会话（可先摆好 UI 状态再 debug_attach）");
-        sb.Append(UseUiTailNoDebug);
-        sb.Append(enabled.HasFlag(FeatureFamily.Screenshot) ? UseUiObserveWithScreenshot : UseUiObserveNoDebug);
-        return sb.ToString();
-    }
-
-    /// <summary>screenshot 段：仅在 ui 也启用时才提「按控件截图用 ui_find 取 index/frameId」。</summary>
-    private static string BuildUseScreenshot(FeatureFamily enabled)
-        => enabled.HasFlag(FeatureFamily.Ui) ? UseScreenshot + UseScreenshotElementUi : UseScreenshot;
-
-    /// <summary>按固定顺序列出启用族的中文能力短语（顿号分隔）。</summary>
-    private static string JoinFamilies(FeatureFamily enabled)
-    {
-        var parts = new List<string>(4);
-        if (enabled.HasFlag(FeatureFamily.Decompile)) parts.Add(IntroDecompile);
-        if (enabled.HasFlag(FeatureFamily.Debug)) parts.Add(IntroDebug);
-        if (enabled.HasFlag(FeatureFamily.Ui)) parts.Add(IntroUi);
-        if (enabled.HasFlag(FeatureFamily.Screenshot)) parts.Add(IntroScreenshot);
-        return string.Join("、", parts);
     }
 }

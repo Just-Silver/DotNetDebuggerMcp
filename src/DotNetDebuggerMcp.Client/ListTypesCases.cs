@@ -48,9 +48,8 @@ public static class ListTypesCases
         new ToolCallCase("list_types", "非法 list（应返回校验提示）",
             new Dictionary<string, object?> { ["assembly"] = dll, ["categories"] = "xyz" },
             ExpectedContains: "无效的 categories 参数", MustNotContain: "at System", ExpectSuccess: false),
-        // 缺参：先缺 assembly，返回「请指定 assembly」校验提示
-        new ToolCallCase("list_types", "缺参（应返回校验提示）",
+        new ToolCallCase("list_types", "缺少必要参数返回 MCP 工具错误",
             new Dictionary<string, object?>(),
-            ExpectedContains: "请指定 assembly", MustNotContain: "at System", ExpectSuccess: false),
+            MustNotContain: "at System", ExpectSuccess: false),
     };
 }

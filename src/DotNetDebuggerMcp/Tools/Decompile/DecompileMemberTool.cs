@@ -36,7 +36,7 @@ public static class DecompileMemberTool
     [McpServerTool]
     [Description("反编译一个或多个成员的实现体（整类型源码用 decompile）。memberName 子串定位（忽略大小写，默认排除属性/事件访问器）：给 typeName 限定类型，省略则跨程序集搜索。多匹配合并输出，各成员前有 #MEMBER 分隔行（含 token，可闭环本工具）；> 20 个仅列签名。也可用 token 直定位，typeToken 在类型名歧义时消歧。无匹配附相近名。")]
     public static async Task<string> DecompileMember(
-        [Description(ToolParameterText.AssemblyParam)] string assembly = "",
+        [Description(ToolParameterText.AssemblyParam)] string assembly,
         [Description("在指定类型内搜索成员，类型全名（格式与 list_types 输出一致）；省略则跨程序集搜索全部类型（提供 token 时可不填）")] string typeName = "",
         [Description("成员名子串（忽略大小写），匹配到的成员全部反编译（必填；提供 token 时可不填）")] string memberName = "",
         [Description("按元数据 token 直接反编译单个成员（取 signature 行尾或 #MEMBER 分隔行的 token，如 0x06000005）；提供时忽略 memberName，typeName 可不填")] string token = "",

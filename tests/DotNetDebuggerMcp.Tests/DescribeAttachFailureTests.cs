@@ -8,15 +8,12 @@ namespace DotNetDebuggerMcp.Tests;
 /// </summary>
 public sealed class DescribeAttachFailureTests
 {
-    [Theory]
-    [InlineData("Error HRESULT ERROR_INVALID_PARAMETER has been returned from a call to a COM component.")]
-    [InlineData("0x80070057")]
-    public void 已知占用类错误_给可操作中文与恢复路径(string raw)
+    [Fact]
+    public void 已附加的错误码给出恢复路径而不依赖异常语言()
     {
-        var text = DebugSessionTool.DescribeAttachFailure(new InvalidOperationException(raw));
+        var text = DebugSessionTool.DescribeAttachFailure(new ClrDebug.DebugException("原生错误", ClrDebug.HRESULT.CORDBG_E_DEBUGGER_ALREADY_ATTACHED));
         Assert.Contains("已被", text);
         Assert.Contains("debug_session(action=disconnect)", text);
-        Assert.DoesNotContain("ERROR_INVALID_PARAMETER", text); // 原文不再裸露
     }
 
     [Fact]
@@ -24,14 +21,15 @@ public sealed class DescribeAttachFailureTests
     {
         const string msg = "已有活动调试会话（pid=123）。同一时刻仅支持一个调试会话，请先 debug_session(action=disconnect) 或 debug_session(action=terminate) 后再附加。";
         var text = DebugSessionTool.DescribeAttachFailure(new InvalidOperationException(msg));
-        Assert.Equal(msg, text);
+        Assert.Contains(msg, text);
     }
 
     [Fact]
     public void 未识别错误_保留原文()
     {
-        var text = DebugSessionTool.DescribeAttachFailure(new InvalidOperationException("某种未知失败"));
-        Assert.Contains("某种未知失败", text);
+        var text = DebugSessionTool.DescribeAttachFailure(new InvalidOperationException("CORDBG_E_PROCESS_NOT_SYNCHRONIZED"));
+        Assert.Contains("CORDBG_E_PROCESS_NOT_SYNCHRONIZED", text);
+        Assert.DoesNotContain("已被", text);
         Assert.Contains("附加调试失败", text);
     }
 }

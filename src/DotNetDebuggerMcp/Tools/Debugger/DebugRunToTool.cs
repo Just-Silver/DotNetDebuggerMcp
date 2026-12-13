@@ -56,12 +56,13 @@ public static class DebugRunToTool
             return "请提供 line（typeName+line 定位，decompile 输出行号）或 memberName（typeName+memberName 定位），二选一必填。";
 
         // 2. 设一次性临时断点（与 debug_breakpoint(action=set) 完全同款定位/设置逻辑，取回断点 id）
-        var setText = await DebugBreakpointTool.SetResolvedAsync(moduleName, token, ilOffset, typeName, memberName, "", line, 1, "stop", null, cancellationToken);
+        var setText = await DebugBreakpointTool.SetResolvedAsync(active, moduleName, token, ilOffset, typeName, memberName, "", line, 1, "stop", null, cancellationToken);
         var targetId = DebugBreakpointTool.ParseBreakpointIdText(setText);
         if (targetId is null)
-            return setText.Contains("匹配", StringComparison.Ordinal) && setText.Contains("方法成员", StringComparison.Ordinal)
-                ? $"run-to 目标未唯一：{setText}"
-                : $"未能在 {typeName} 定位到 run-to 目标：{setText}";
+            return DebugControlTool.SessionReplacedText(active, DebugSessionService.Manager.Active)
+                ?? (setText.Contains("匹配", StringComparison.Ordinal) && setText.Contains("方法成员", StringComparison.Ordinal)
+                    ? $"run-to 目标未唯一：{setText}"
+                    : $"未能在 {typeName} 定位到 run-to 目标：{setText}");
 
         // 3. 编排：总是尝试 continue 放行跑向目标（引擎对「已在运行」的 continue 是安全空操作；缓冲可能滞后）。
         //    等待命中用 deadline 循环跳过**陈旧停点**：continue 前同一停点实例（ContinueAsync 返回时事件缓冲
@@ -72,6 +73,8 @@ public static class DebugRunToTool
         string message;
         try
         {
+            if (DebugControlTool.SessionReplacedText(active, DebugSessionService.Manager.Active) is { } switched)
+                return switched;
             var preStop = active.Buffer.LastStop; // continue 前快照（引用比较识别陈旧返回）
             // 进程被调试器持有（Stopped 停点 / launch 冻结在 Main 前 Attaching）→ continue 放行跑向目标。
             // 事件缓冲可能滞后于引擎（如刚 step 完缓冲仍显示 Running 而引擎已 Stopped）——**总是尝试 continue**
@@ -82,8 +85,12 @@ public static class DebugRunToTool
             }
 
             var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
+            string? replaced = null;
             while (true)
             {
+                // 会话身份复核（Phase 04）：已被替换/关闭就不再等旧缓冲（旧事件不带进新会话）
+                replaced = DebugControlTool.SessionReplacedText(active, DebugSessionService.Manager.Active);
+                if (replaced is not null) break;
                 var remaining = deadline - DateTime.UtcNow;
                 if (remaining <= TimeSpan.Zero) break; // 到期 = 超时（stop 保持 null 或最后陈旧快照）
                 stop = await active.Buffer.WaitForStopAsync(remaining, cancellationToken);
@@ -97,9 +104,15 @@ public static class DebugRunToTool
                 break;
             }
 
-            // 分类（判定顺序：退出 → 超时 → 命中目标 → 其它断点 → 异常/单步）
+            // 分类（判定顺序：会话替换 → 退出 → 超时 → 命中目标 → 其它断点 → 异常/单步）
+            // 身份复核以等待后的结果为准（等待期间被替换也要作废旧结果）
+            replaced ??= DebugControlTool.SessionReplacedText(active, DebugSessionService.Manager.Active);
             var state = active.Buffer.CurrentState;
-            if (state == DebugSessionState.Exited)
+            if (replaced is not null)
+            {
+                message = replaced;
+            }
+            else if (state == DebugSessionState.Exited)
             {
                 message = $"进程在到达目标前已退出。临时断点 {targetId.Value} 已自动清理。";
             }
@@ -128,6 +141,11 @@ public static class DebugRunToTool
                 message = $"进程停在 {stop.Reason ?? stop.Kind.ToString()}，尚未到 run-to 目标。临时断点 {targetId.Value} 已自动清理；可 debug_continue 继续运行。";
             }
         }
+        catch (OperationCanceledException)
+        {
+            // 请求取消（Phase 04：取消显式区分，不误报成超时/失败）；临时断点仍由 finally 兜底清理
+            message = "run_to 已取消（请求取消），未继续等待命中；临时断点由清理流程移除。";
+        }
         catch (Exception ex)
         {
             // 编排异常（如 continue/wait 本身失败）：临时断点留待 finally 清理后返回
@@ -142,7 +160,7 @@ public static class DebugRunToTool
                 await TryRemoveSafeAsync(active, targetId.Value, CancellationToken.None);
         }
         DebugSessionService.Manager.Actions.Log("debug_run_to", $"{typeName} member={memberName} line={line}", message);
-        return message;
+        return DebugControlTool.SessionReplacedText(active, DebugSessionService.Manager.Active) ?? message;
     }
 
     /// <summary>安全移除临时断点：不抛异常（已移除/会话关闭等场景吞掉——finally 兜底清理不允许再抛覆盖主结果）。</summary>

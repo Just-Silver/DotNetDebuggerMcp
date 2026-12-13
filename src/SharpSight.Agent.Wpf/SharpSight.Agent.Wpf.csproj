@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- WPF 进程内 Agent：引用 Core（协议/发现/管道），只使用 WPF 公开 API。 -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>true</IsPackable>
+    <PackageId>SharpSight.Agent.Wpf</PackageId>
+    <Version>0.2.0</Version>
+    <Authors>Just-Silver</Authors>
+    <Description>WPF 应用进程内运行时 Agent：视觉树、属性/绑定、命令、路由输入与原生截图，供 DotNetDebuggerMcp 使用。</Description>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryUrl>https://github.com/Just-Silver/DotNetDebuggerMcp.git</RepositoryUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>WPF;UI automation;agent;MCP</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SharpSight.Agent.Core\SharpSight.Agent.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

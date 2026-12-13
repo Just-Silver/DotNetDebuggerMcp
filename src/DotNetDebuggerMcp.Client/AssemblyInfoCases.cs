@@ -27,10 +27,9 @@ public static class AssemblyInfoCases
         new ToolCallCase("assembly_info", "程序集概览含入口点",
             new Dictionary<string, object?> { ["assembly"] = dll },
             ExpectedContains: "入口点:", MustNotContain: "at System"),
-        // 缺 assembly 应返回中文校验提示
-        new ToolCallCase("assembly_info", "缺 assembly（应返回校验提示）",
+        new ToolCallCase("assembly_info", "缺少 assembly 返回 MCP 工具错误",
             new Dictionary<string, object?>(),
-            ExpectedContains: "请指定 assembly", MustNotContain: "at System", ExpectSuccess: false),
+            MustNotContain: "at System", ExpectSuccess: false),
         // lines 分页：概览首行即程序集名，lines="1-1" 应返回带行号切片
         new ToolCallCase("assembly_info", "lines=\"1-1\" 分页",
             new Dictionary<string, object?> { ["assembly"] = dll, ["lines"] = "1-1" },

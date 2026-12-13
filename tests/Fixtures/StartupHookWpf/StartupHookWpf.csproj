@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <FixtureFramework Condition="'$(FixtureFramework)' == ''">net8.0-windows</FixtureFramework>
+    <TargetFramework>$(FixtureFramework)</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>WpfBindingSample</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ApplicationDefinition Include="../WpfBindingSample/App.xaml" Link="App.xaml" />
+    <Page Include="../WpfBindingSample/MainWindow.xaml" Link="MainWindow.xaml" />
+    <Compile Include="../WpfBindingSample/MainWindow.xaml.cs" Link="MainWindow.xaml.cs" />
+    <Compile Include="../VisualProbes/WpfVisualProbes.cs" Link="VisualProbes/WpfVisualProbes.cs" />
+    <Page Include="../VisualProbes/WpfDeferredResources.xaml" Link="VisualProbes/WpfDeferredResources.xaml" />
+  </ItemGroup>
+</Project>

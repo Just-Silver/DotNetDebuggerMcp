@@ -55,7 +55,7 @@ public static class DebugBreakpointTool
         CancellationToken cancellationToken = default)
     {
         // 公开入口与 debug_run_to 共用同一套「校验→定位→设置」内部入口（SetResolvedAsync），保证定位语义一致
-        return await SetResolvedAsync(moduleName, token, ilOffset, typeName, memberName,
+        return await SetResolvedAsync(DebugSessionService.Manager.Active, moduleName, token, ilOffset, typeName, memberName,
             sourcePath, line, hitCount, mode, condition, cancellationToken);
     }
 
@@ -116,10 +116,10 @@ public static class DebugBreakpointTool
     /// 提取断点 id 后编排后续——run_to 设临时断点即复用本入口，无需复制各分支的定位解析）。
     /// </summary>
     internal static async Task<string> SetResolvedAsync(
+        ActiveDebugSession? active,
         string moduleName, string token, int ilOffset, string typeName, string memberName,
         string sourcePath, int line, int hitCount, string mode, string? condition, CancellationToken ct)
     {
-        var active = DebugSessionService.Manager.Active;
         if (active is null) return "当前无活动调试会话。先用 debug_launch / debug_attach 建立会话。";
         if (hitCount < 1) return "hitCount 须 ≥ 1（第 N 次命中起生效，默认 1=每次）。";
         var modeNorm = mode.Trim().ToLowerInvariant();

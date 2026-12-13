@@ -1,5 +1,7 @@
 # Spec · U1 UI 自动化主动触发业务操作（FlaUI）
 
+> **⚠️ 已被 D35 取代（2026-12-07）**：外部 UIA / FlaUI / 物理输入 / `SharpSight.UiAutomation` 方案不再实施，WPF/Avalonia 统一走进程内运行时 Agent。本文仅保留为历史记录。
+>
 > **⚠️ Superseded（2026-09-10）**：本 spec 正文保留作历史依据，但其**工具面（`ui_invoke` / `ui_scroll` 四件套）已被
 >  `docs/planning/specs/2026-09-10-u1a-uia-only-ui-automation.md`（U1A）取代**——U1A 弃用一切物理输入、改语义动词
 > `ui_action`/`ui_input`/`ui_get` + 事件化 `ui_wait`。U1 的**连接/语义标注/无视觉清单**等设计继续有效（U1A 沿用）。

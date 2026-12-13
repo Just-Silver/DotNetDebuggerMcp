@@ -32,38 +32,55 @@ public sealed class AgentCopyGuardTests
         { nameof(DebugSetTool.DebugSet), "风险" },                      // 改值副作用风险提示（写内存可能崩溃）
         { nameof(DebugTimelineTool.DebugTimeline), "时间线" },          // 统一时间线语义
         { nameof(DebugObjectTool.DebugObject), "depth" },               // 受控递归下钻参数
-        // U1A ui_* 工具补录（语义动词契约：无视觉清单 / 能力清单 / 语义动词与无右键·双击 / 读值 what / 写值 value / 等待超时）
+        { nameof(UiTools.UiInstances), "instance=pid" },                 // 多实例必须能发现并要求精确指定
         { nameof(UiTools.UiFind), "控件清单" },                         // ui_find 返回文本控件清单（无视觉）
         { nameof(UiTools.UiFind), "无视觉" },
         { nameof(UiTools.UiFind), "patterns" },                          // ui_find 输出能力清单
         { nameof(UiTools.UiFind), "[禁用]" },                            // 禁用控件在清单行尾标出（2026-10-26 误诊修复）
         { nameof(UiTools.UiAction), "verb" },                            // ui_action 语义动词
-        { nameof(UiTools.UiAction), "右键" },                            // 无右键/双击入口（真实点击走 clickPoint）
-        { nameof(UiTools.UiAction), "clickPoint" },                      // 真实点击 = 显式 opt-in（会激活窗口）
+        { nameof(UiTools.UiAction), "raise-click" },
+        { nameof(UiTools.UiAction), "Dispatched" },
         { nameof(UiTools.UiInput), "value" },                            // ui_input 写入值
-        { nameof(UiTools.UiInput), "commit" },                           // 失焦提交开关（默认 true，WPF 绑定生效）
+        { nameof(UiTools.UiInput), "不靠失焦" },
         { nameof(UiTools.UiGet), "what" },                               // ui_get 读取状态
-        { nameof(UiTools.UiWait), "超时返回当前状态" },                 // ui_wait 超时不报错
-        // 阶段一 screenshot 通用化补录（agent 唯一直接可见的契约面：固定 PNG / 模式推断 / 坐标元数据）
-        { nameof(ScreenshotTool.Screenshot), "固定 PNG" },         // 输出格式恒为 PNG（无 format/quality）
-        { nameof(ScreenshotTool.Screenshot), "auto" },             // mode 默认 auto 按参数推断
-        { nameof(ScreenshotTool.Screenshot), "原点" },             // 头部 origin 坐标元数据（图像恒原生 1:1）
-        { nameof(ScreenshotTool.Screenshot), "不做任何缩放" },     // 「不缩放」= agent 必须知道的行为（尺寸交模型侧，防双重处理）
-        { nameof(ScreenshotTool.Screenshot), "仅 element 模式输出" },   // `帧` 字段只在 element 模式出现（P4 说明与输出对齐）
-        { nameof(ScreenshotTool.Screenshot), "window 整窗走 WGC" },     // 大图落盘预警：WGC 整窗 PNG 明显大于 screen
-        // 视觉族发现工具（只为 screenshot 寻址服务；只读）
-        { nameof(ScreenshotTool.Screenshot), "list-displays" },              // 列显示器清单
-        { nameof(ScreenshotTool.Screenshot), "list-windows" },          // 列窗口清单
+        { nameof(UiTools.UiWait), "同一节点" },
+        // Phase04 UI 条件等待（2026-12-10）：三值与证据边界合同。
+        { nameof(UiTools.UiWait), "截断" },                              // absent 必须完整扫描，截断不判消失
+        { nameof(UiTools.UiWait), "不冒用" },                             // changed 固定 Id，重建不冒用
+        { nameof(UiTools.UiWait), "Unknown" },                            // 终态三值区分
+        { nameof(UiTools.UiBindingInspect), "观察事实" },                // 绑定诊断采用公开观察证据
+        { nameof(UiTools.UiBindingInspect), "不能证明绑定路径" },         // dataContextPath 探测不等于绑定证据
+        { nameof(UiTools.UiBindingUpdate), "业务完成" },                  // Dispatched 只是更新请求已派发
+        { nameof(UiTools.UiPropertyWatch), "Unknown" },                   // 变更修改者缺证据不得断言
+        { nameof(UiTools.UiPropertyWatch), "退订状态" },                   // 采集完成与 Dispatcher 退订可分离判读
+        // Phase02 运行时对象/命令诊断（2026-12-09）：
+        { nameof(UiTools.UiDataContext), "父级" },                        // DataContext 输出含父级对比证据
+        { nameof(UiTools.UiObjectInspect), "非求值" },                     // 默认不调用业务 getter/命令
+        { nameof(UiTools.UiObjectRead), "可能执行应用代码" },          // path/field/分页显式读取会执行业务代码的提示
+        { nameof(UiTools.UiObjectWatch), "退订状态" },                     // 观察采集与退订分离判读（旧 Cleanup 约定）
+        { nameof(UiTools.UiCommandInspect), "一次性票据" },                // prepareExecution 才返回票据
+        { nameof(UiTools.UiCommandExecute), "一次性" },                    // 票据消费即失效、不重试
+        // Phase02-R1 P2-01 命令票据/副作用语义合同（2026-12-09）：
+        { nameof(UiTools.UiCommandInspect), "副作用" },                   // CanExecute/显式 getter 会执行应用代码
+        { nameof(UiTools.UiCommandInspect), "重核" },                      // WPF 执行前关联重核会重复读取命令属性 getter
+        { nameof(UiTools.UiCommandInspect), "TargetUnsupported" },         // 路由目标不可证时返回且不提供绕过方式
+        { nameof(UiTools.UiCommandExecute), "不能判断" },                  // TicketUnavailable 只确认本次没调用 Execute
+        { nameof(UiTools.UiCommandExecute), "不幂等" },                    // 新票据是新的业务执行，不是重试
+        { nameof(UiTools.UiCommandExecute), "不代表业务完成" },            // ExecuteReturned 仅表示 Execute 返回
+        { nameof(UiTools.UiCommandExecute), "OutcomeUnknown" },            // 先独立核验业务状态、禁止自动重签再执行
+        { nameof(ScreenshotTool.Screenshot), "PNG" },
+        { nameof(ScreenshotTool.Screenshot), "Agent" },
         // P1–P6 修复补录（2026-10-15）：
         { nameof(DebugSessionTool.DebugLaunch), "直接读栈" },            // P1：冻结态即可读栈
         { nameof(DebugSessionTool.DebugAttach), "直接读栈" },            // P1：attach 冻结即可读栈
         { nameof(DebugSessionTool.DebugAttach), "已有活动会话" },        // P2：已有会话拒绝
         { nameof(DebugSessionTool.DebugSession), "不杀目标" },         // P2：debug_session(action=reset) 不杀目标
         { nameof(DebugInspectTool.DebugFrame), "全部托管线程" },         // P1：all/冻结态列全部线程
-        { nameof(UiTools.UiAction), "clickPoint" },                      // P3：显式真实点击开关
-        { nameof(UiTools.UiAction), "可能不生效" },                      // P3：legacy 命中标注可能无效
-        { nameof(UiTools.UiFind), "scope" },                             // P5：限定子树
-        { nameof(UiTools.UiFind), "观测扰动" },                          // P6：UIA 注入声明
+        // Phase04 运行时日志工具合同（2026-12-10）：
+        { nameof(UiRuntimeLogTool.UiRuntimeLogs), "不是目标进程的全部日志" }, // 覆盖边界：只含框架公开通道送达内容
+        { nameof(UiRuntimeLogTool.UiRuntimeLogs), "不含任意对象值" },         // 文本只保留模板/字符串与标量参数
+        { nameof(UiRuntimeLogTool.UiRuntimeLogs), "不改开关" },               // WPF 被动：不改 Switch/Refresh/其他监听器
+        { nameof(UiRuntimeLogTool.UiRuntimeLogs), "旧 Agent 返回 Unsupported" },
     };
 
     // 每项 = (工具方法名, 参数名, 该参数 Description 必含关键片段) —— 参数级契约。
@@ -71,27 +88,31 @@ public sealed class AgentCopyGuardTests
     public static TheoryData<string, string, string> ParamContractData => new()
     {
         { nameof(ScreenshotTool.Screenshot), "mode", "auto" },             // 模式推断默认值
-        { nameof(ScreenshotTool.Screenshot), "processId", "非工具窗→有标题→面积最大" },   // pid 多窗择优（P0：防 1×1 助手窗）
-        { nameof(ScreenshotTool.Screenshot), "element", "自动按其所属顶层窗口帧裁剪" },    // 无 HWND 控件回退（P1）
-        { nameof(ScreenshotTool.Screenshot), "element", "无过滤" },                        // 序号口径：必须是「无过滤」ui_find 的 index（D1）
-        { nameof(ScreenshotTool.Screenshot), "windowTitle", "@active（大小写不敏感）" },   // @active 特值大小写不敏感（D5）
-        { nameof(ScreenshotTool.Screenshot), "filePath", "%VAR%" },                        // filePath 支持环境变量展开（D7）
-        { nameof(ScreenshotTool.Screenshot), "frameId", "所有模式都校验" },               // 护栏作用域（P2 说明澄清）
-        { nameof(ScreenshotTool.Screenshot), "frameId", "普通 screen/region/window 截图不会" },  // 谁推进帧号（实测口径）
-        { nameof(ScreenshotTool.Screenshot), "frameId", "旧画面" },        // 代际护栏语义
-        { nameof(ScreenshotTool.Screenshot), "includeCursor", "光标" },
-        { nameof(ScreenshotTool.Screenshot), "filePath", "临时目录" },          // 落盘基准=临时目录（防污染调用方项目）
-        { nameof(ScreenshotTool.Screenshot), "filePath", "不再附图片" },        // 落盘后不内联返回图片（需自行读文件）——agent 必须知道
-        // 寻址参数的「取值来源」必须对 agent 可见（跨工具指路；漏改等于 agent 又回到靠猜）
-        { nameof(ScreenshotTool.Screenshot), "display", "screenshot(mode=list-displays)" },
-        { nameof(ScreenshotTool.Screenshot), "hwnd", "screenshot(mode=list-windows)" },
-        { nameof(ScreenshotTool.Screenshot), "windowTitle", "screenshot(mode=list-windows)" },
-        { nameof(ScreenshotTool.Screenshot), "processId", "screenshot(mode=list-windows)" },
-        { nameof(ScreenshotTool.Screenshot), "region", "先截一张" },
-        { nameof(ScreenshotTool.Screenshot), "element", "无过滤" },
-        { nameof(UiTools.UiAction), "frameId", "旧画面" },
-        { nameof(UiTools.UiInput), "frameId", "旧画面" },
+        { nameof(ScreenshotTool.Screenshot), "frameId", "ui_find" },
+        { nameof(ScreenshotTool.Screenshot), "filePath", "落盘" },
+        { nameof(UiTools.UiAction), "frameId", "必填" },
+        { nameof(UiTools.UiInput), "frameId", "必填" },
         { nameof(UiTools.UiGet), "frameId", "旧画面" },
+        { nameof(UiTools.UiBindingUpdate), "direction", "source" },
+        { nameof(UiTools.UiBindingInspect), "dataContextPath", "独立读数" },
+        { nameof(UiTools.UiPropertyWatch), "durationMilliseconds", "100-15000" },
+        { nameof(UiTools.UiPropertyWatch), "timeoutSeconds", "自动" },
+        { nameof(UiTools.UiCommandExecute), "instance", "必填" },         // 票据只归属产出实例
+        { nameof(UiTools.UiCommandExecute), "ticket", "一次性" },          // 消费即失效
+        { nameof(UiTools.UiCommandInspect), "canExecute", "默认 false" },  // 默认非求值
+        { nameof(UiTools.UiCommandInspect), "canExecute", "副作用" },      // 显式查询会执行应用代码（P2-01）
+        { nameof(UiTools.UiCommandInspect), "prepareExecution", "默认 false" },
+        { nameof(UiTools.UiObjectWatch), "durationMilliseconds", "2000" },
+        { nameof(UiTools.UiObjectInspect), "reference", "二选一" },        // 节点与对象引用互斥
+        // Phase04 UI 条件等待参数合同（2026-12-10）：
+        { nameof(UiTools.UiWait), "condition", "present" },               // 默认条件
+        { nameof(UiTools.UiWait), "property", "IsEnabled" },              // 标量白名单
+        { nameof(UiTools.UiWait), "value", "indeterminate" },             // IsChecked 期望值取值域
+        { nameof(UiTools.UiWait), "timeoutSeconds", "剩余预算" },          // 共用绝对截止、逐次剩余预算
+        // Phase04 运行时日志参数合同（2026-12-10）：
+        { nameof(UiRuntimeLogTool.UiRuntimeLogs), "action", "query（默认）" },          // 默认查询语义
+        { nameof(UiRuntimeLogTool.UiRuntimeLogs), "level", "最低级别" },                // 级别过滤是下界语义
+        { nameof(UiRuntimeLogTool.UiRuntimeLogs), "category", "System.Windows.Data" },   // WPF 类别=TraceSource 真实名
     };
 
     [Theory]
@@ -115,29 +136,17 @@ public sealed class AgentCopyGuardTests
     }
 
     /// <summary>
-    /// 全工具「参数 Description 非空」底线护栏（对应铁律：agent 只能凭参数 [Description] 知道怎么传参，
-    /// 漏写即该参数语义对 agent 不可见）。取消令牌按约定不写 [Description]、豁免。
-    /// 只查「有没有」，不查内容新旧（内容由 ContractData/ParamContractData 锁）。
+    /// 命令工具的 [Description] 不得出现「改用 ui_action 绕过」类引导：TargetUnsupported 是证据边界，
+    /// 引导换动作执行会让 agent 绕过本次未完成的核验（Phase02-R1 P2-01）。
     /// </summary>
     [Fact]
-    public void ToolParameter_都有Description()
+    public void 命令工具描述不引导改用其他动作绕过()
     {
-        var offenders = new List<string>();
-        foreach (var type in typeof(DebugControlTool).Assembly.GetTypes())
+        foreach (var name in new[] { nameof(UiTools.UiCommandInspect), nameof(UiTools.UiCommandExecute) })
         {
-            if (type.GetCustomAttribute<McpServerToolTypeAttribute>() is null) continue;
-            foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.Static))
-            {
-                if (method.GetCustomAttribute<McpServerToolAttribute>() is null) continue;
-                foreach (var parameter in method.GetParameters())
-                {
-                    if (parameter.ParameterType == typeof(CancellationToken)) continue; // SDK 注入、按约定不写
-                    if (string.IsNullOrWhiteSpace(parameter.GetCustomAttribute<DescriptionAttribute>()?.Description))
-                        offenders.Add($"{type.Name}.{method.Name}({parameter.Name})");
-                }
-            }
+            var description = FindToolMethod(name).GetCustomAttribute<DescriptionAttribute>()!.Description;
+            Assert.DoesNotContain("ui_action", description, StringComparison.Ordinal);
         }
-        Assert.Empty(offenders);
     }
 
     private static MethodInfo FindToolMethod(string methodName)

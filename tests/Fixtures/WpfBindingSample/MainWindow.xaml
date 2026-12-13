@@ -1,7 +1,8 @@
 <Window x:Class="WpfBindingSample.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="WPF 失焦提交探针" Height="260" Width="560">
+        xmlns:local="clr-namespace:WpfBindingSample"
+        Title="WPF 失焦提交探针" Height="760" Width="560" ShowActivated="False">
     <StackPanel Margin="16">
         <TextBlock Text="TextBox.Text 默认 UpdateSourceTrigger=LostFocus：不失焦，ViewModel 拿不到新值。"
                    TextWrapping="Wrap"/>
@@ -15,5 +16,64 @@
                    Text="{Binding Name, StringFormat=ViewModel: {0}}"/>
         <TextBlock x:Name="SubmitRead" Margin="0,6,0,0" AutomationProperties.AutomationId="submitRead"
                    Text="提交读到: "/>
+        <CheckBox x:Name="EnabledBox" Margin="0,12,0,0" AutomationProperties.AutomationId="enabledBox"
+                  Content="启用" Checked="OnEnabledChanged" Unchecked="OnEnabledChanged"/>
+        <TextBlock x:Name="CheckRead" Margin="0,6,0,0" AutomationProperties.AutomationId="checkRead"
+                   Text="勾选:False"/>
+        <Button x:Name="CommandButton" Margin="0,12,0,0" Height="30" Width="160" HorizontalAlignment="Left"
+                AutomationProperties.AutomationId="commandButton" Content="命令"/>
+        <TextBlock x:Name="CommandRead" Margin="0,6,0,0" AutomationProperties.AutomationId="commandRead"
+                   Text="命令:0"/>
+        <local:ProbeControl x:Name="Probe" Margin="0,12,0,0" Height="40"
+                            AutomationProperties.AutomationId="probeControl"/>
+        <TextBlock x:Name="ProbeRead" Margin="0,6,0,0" AutomationProperties.AutomationId="probeRead"
+                   Text="探针:0"/>
+        <Border x:Name="ColorProbe" Margin="0,8,0,0" Height="24" Background="Red"
+                AutomationProperties.AutomationId="colorProbe"/>
+        <!-- 禁用命中探针：下层启用 Border 作命中锚点，上层禁用 Button 完全覆盖它；无背景则不参与命中。 -->
+        <Grid x:Name="DisabledHost" Margin="0,8,0,0" Height="40"
+              AutomationProperties.AutomationId="disabledHost">
+            <Border Background="LightGreen" AutomationProperties.AutomationId="disabledUnderlay"/>
+            <Button x:Name="DisabledProbe" IsEnabled="False" Background="LightGray" Content="禁用探针"
+                    AutomationProperties.AutomationId="disabledProbe"/>
+        </Grid>
+        <PasswordBox x:Name="PasswordProbe" Margin="0,8,0,0" Height="26"
+                     AutomationProperties.AutomationId="password"/>
+        <Button x:Name="SleepButton" Margin="0,8,0,0" Height="30" Width="160" HorizontalAlignment="Left"
+                AutomationProperties.AutomationId="sleepButton" Content="阻塞UI" Click="OnSleep"/>
+        <Button x:Name="CounterButton" Margin="0,8,0,0" Height="30" Width="160" HorizontalAlignment="Left"
+                AutomationProperties.AutomationId="counterButton" Content="计数" Click="OnCounter"/>
+        <TextBlock x:Name="CounterRead" Margin="0,6,0,0" AutomationProperties.AutomationId="counterRead"
+                   Text="计数:0"/>
+        <local:CommandOnlyControl x:Name="InvokeCommandOnly" Margin="0,12,0,0" Height="30"
+                                  Background="LightGray"
+                                  AutomationProperties.AutomationId="invokeCommandOnly"/>
+        <TextBlock x:Name="InvokeCommandRead" Margin="0,6,0,0" AutomationProperties.AutomationId="invokeCommandRead"
+                   Text="独有命令:0"/>
+        <Button x:Name="OpenPopupButton" Margin="0,12,0,0" Height="30" Width="160" HorizontalAlignment="Left"
+                AutomationProperties.AutomationId="openPopupButton" Content="打开弹窗" Click="OnOpenPopup"/>
+        <TextBlock x:Name="WindowStateRead" Margin="0,6,0,0" AutomationProperties.AutomationId="windowStateRead"
+                   Text="窗口:Normal"/>
+        <Border x:Name="ScrollAmbiguous" Margin="0,12,0,0" Height="80"
+                AutomationProperties.AutomationId="scrollAmbiguous">
+            <StackPanel>
+                <ScrollViewer x:Name="ScrollA" Height="36" VerticalScrollBarVisibility="Auto" ScrollChanged="OnScrollChanged">
+                    <TextBlock Height="200" Text="A"/>
+                </ScrollViewer>
+                <ScrollViewer x:Name="ScrollB" Height="36" VerticalScrollBarVisibility="Auto" ScrollChanged="OnScrollChanged">
+                    <TextBlock Height="200" Text="B"/>
+                </ScrollViewer>
+            </StackPanel>
+        </Border>
+        <TextBlock x:Name="ScrollRead" Margin="0,6,0,0" AutomationProperties.AutomationId="scrollRead"
+                   Text="滚动:0"/>
+        <local:PeerlessToggleButton x:Name="PeerlessToggle" Margin="0,12,0,0" Height="28"
+                                    AutomationProperties.AutomationId="peerlessToggle" Content="无 peer 勾选"/>
+        <local:PeerlessExpander x:Name="PeerlessExpander" Margin="0,12,0,0"
+                                AutomationProperties.AutomationId="peerlessExpander" Header="无 peer 展开">
+            <TextBlock Text="内容"/>
+        </local:PeerlessExpander>
+        <local:PeerlessListBoxItem x:Name="PeerlessItem" Margin="0,12,0,0" Height="28"
+                                   AutomationProperties.AutomationId="peerlessItem" Content="无 peer 项"/>
     </StackPanel>
 </Window>

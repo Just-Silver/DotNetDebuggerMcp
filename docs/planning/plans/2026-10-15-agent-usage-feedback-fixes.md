@@ -1,5 +1,7 @@
 <!-- 职责：agent 使用反馈修复（P1–P7 + 能力开关）的实施计划（逐任务可执行步骤）；不写：设计与决策依据（见 spec）。 -->
 
+> **部分已被 D35 取代（2026-12-07）**：本文基于外部 UIA/物理输入时期；`SharpSight.UiAutomation`、`clickPoint`、UIA 客户端释放、失焦提交等路径已整体移除，WPF/Avalonia 统一走进程内 Agent；其余内容保留为历史记录，不得按本文实施 UIA 相关任务。
+
 # agent 使用反馈修复 + 能力开关 实施计划
 
 > **For agentic workers:** REQUIRED SUB-SKILL: 用 `superpowers:subagent-driven-development`（推荐）或 `superpowers:executing-plans` 逐任务实施。步骤用 `- [ ]` 复选框跟踪。

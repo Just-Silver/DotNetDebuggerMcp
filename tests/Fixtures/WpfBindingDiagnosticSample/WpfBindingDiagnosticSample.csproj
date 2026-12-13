@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFrameworks>net8.0-windows;net10.0-windows</TargetFrameworks>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>WpfBindingDiagnosticSample</AssemblyName>
+    <RootNamespace>WpfBindingDiagnosticSample</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\SharpSight.Agent.Wpf\SharpSight.Agent.Wpf.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../VisualProbes/WpfVisualProbes.cs" Link="VisualProbes/WpfVisualProbes.cs" />
+    <Page Include="../VisualProbes/WpfDeferredResources.xaml" Link="VisualProbes/WpfDeferredResources.xaml" />
+  </ItemGroup>
+</Project>

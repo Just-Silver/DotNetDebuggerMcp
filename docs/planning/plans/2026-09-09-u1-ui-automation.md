@@ -1,5 +1,7 @@
 # 实施计划 · U1 UI 自动化主动触发业务操作（ui_find/ui_invoke/ui_wait/ui_scroll）
 
+> **已被 D35 取代（2026-12-07）**：外部 UIA / FlaUI / 物理输入 / `SharpSight.UiAutomation` 方案不再实施，WPF/Avalonia 统一走进程内运行时 Agent。本文仅保留为历史记录，不得按本文实施。
+>
 > **For agentic workers:** REQUIRED SUB-SKILL: 用 superpowers:executing-plans 逐 Task 实施（或 subagent-driven-development 逐 Task 派发）。Step 用 `- [ ]` 追踪。
 
 **Goal:** 新增宿主 `UiAutomationService`（FlaUI 封装）+ `ui_find`/`ui_invoke(action)`/`ui_wait`/`ui_scroll` 四工具，agent 驱动任意 .NET UI 目标（WPF/WinForms/…）的控件定位与**多键操作**（左键/右键/双击）与**滚动**，并与 debug_* 编排成「点按钮→断点命中→看现场」闭环。ui_find 命中元素附**务实语义标注**（反查 Name/Text 同名成员候选）。

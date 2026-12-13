@@ -13,14 +13,14 @@ namespace DotNetDebuggerMcp.Tools.Debugger;
 /// </summary>
 internal static class StopContextRenderer
 {
-    public static async Task<string?> RenderAsync(ActiveDebugSession active, int budgetLines)
+    public static async Task<string?> RenderAsync(ActiveDebugSession active, int budgetLines, CancellationToken cancellationToken)
     {
         if (budgetLines <= 0) return null;
         if (active.Buffer.LastStop?.TopFrame is not { } frame) return null;
 
         try
         {
-            var modulePath = await active.Session.GetModulePathAsync(frame.ModuleName);
+            var modulePath = await active.Session.GetModulePathAsync(frame.ModuleName, cancellationToken);
             if (modulePath is null) return "停点上下文不可用：模块路径未登记。";
             var typeFullName = DocumentService.FindTypeByToken(modulePath, frame.MethodToken);
             if (typeFullName is null) return "停点上下文不可用：无法从方法 token 反查类型（动态/生成方法）。";
@@ -60,6 +60,7 @@ internal static class StopContextRenderer
             }
             return sb.ToString().TrimEnd();
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             return $"停点上下文不可用：{ex.Message}";

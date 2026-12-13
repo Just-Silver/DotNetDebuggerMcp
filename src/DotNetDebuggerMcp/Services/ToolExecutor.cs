@@ -73,7 +73,7 @@ internal static class ToolExecutor
 
     /// <summary>
     /// 元数据工具经共享缓存的执行辅助：与反编译工具共用同一个全局缓存（ <see cref="AppServices.Cache"/>）。 缓存命中直接格式化返回（头部标注「缓存:
-    /// 命中」）；未命中则调用 produce 生成纯行列表后写缓存。 produce 抛 <see
+    /// 命中」并恢复条目保存的降级诊断）；未命中则调用 produce 生成纯行列表后连同诊断写缓存。 produce 抛 <see
     /// cref="InvalidOperationException"/>（未找到类型/空结果提示）或 IO 类异常时返回提示文本、不入缓存 （与反编译路径「错误提示不入缓存」同规则，同
     /// key 可重试）。元数据秒回，不做并发单飞。
     /// </summary>
@@ -84,7 +84,8 @@ internal static class ToolExecutor
     /// <param name="produce">生成纯行列表的委托；错误/未找到以 <see cref="InvalidOperationException"/> 抛提示文本。</param>
     /// <param name="cancellationToken">取消令牌。</param>
     /// <param name="degradedProvider">
-    /// 降级解析计数委托：新鲜扫描（缓存未命中）成功后在结果入缓存前调用，取本次扫描降级解析的方法体计数 （&gt;0 时经 context.Degraded 注入头部提示）；缓存命中分支不调用，仅新鲜扫描显示。
+    /// 降级解析计数委托：新鲜扫描（缓存未命中）成功后调用，取本次扫描降级解析的方法体计数（&gt;0 时经 context.Degraded 注入头部提示），
+    /// 并随结果一起存入缓存条目；缓存命中分支不调用（诊断从条目恢复，不重复扫描）。
     /// </param>
     /// <returns>格式化后的元数据结果或错误提示文本。</returns>
     public static string RunMetadata(string assemblyFull, string signature, string lines, FormatContext context,
@@ -92,11 +93,14 @@ internal static class ToolExecutor
     {
         cancellationToken.ThrowIfCancellationRequested();
         var key = AppServices.Cache.BuildKey(assemblyFull, signature);
-        var cached = AppServices.Cache.Get(key);
-        if (cached is not null)
+        var hit = AppServices.Cache.GetRecord(key);
+        if (hit is not null)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return OutputFormatter.Format(cached, lines, context with { IsCached = true });
+            var cachedContext = context with { IsCached = true };
+            // 降级诊断按条目版本保存在缓存里：命中同样要提示，否则重复查询会静默丢掉「部分方法体未解码」的警告
+            if (hit.Degraded > 0) cachedContext = cachedContext with { Degraded = hit.Degraded };
+            return OutputFormatter.Format(hit.Lines, lines, cachedContext);
         }
 
         List<string> result;
@@ -120,12 +124,10 @@ internal static class ToolExecutor
         {
             return $"无法读取程序集元数据：{ex.Message}";
         }
-        AppServices.Cache.Put(key, result);
-        if (degradedProvider is not null)
-        {
-            var degraded = degradedProvider();
-            if (degraded > 0) context = context with { Degraded = degraded };
-        }
+        var degraded = degradedProvider?.Invoke() ?? 0;
+        // 仅当生成期间文件版本身份仍成立且指纹可取才写缓存；版本已变/不可取时跳过（下次回源），不把新内容写进旧版本键
+        AppServices.Cache.TryPutCurrent(key, result, degraded);
+        if (degraded > 0) context = context with { Degraded = degraded };
         return OutputFormatter.Format(result, lines, context);
     }
 
@@ -157,7 +159,7 @@ internal static class ToolExecutor
     /// cref="InvalidOperationException"/> 抛提示文本。
     /// </param>
     /// <param name="cancellationToken">取消令牌。</param>
-    /// <param name="degradedProvider">降级解析计数委托，原样透传给 <see cref="RunMetadata"/>（缓存命中分支不调用，仅新鲜扫描显示）。</param>
+    /// <param name="degradedProvider">降级解析计数委托，原样透传给 <see cref="RunMetadata"/>（缓存命中分支不调用，诊断从缓存条目恢复）。</param>
     /// <returns>格式化后的元数据结果或错误提示文本。</returns>
     public static string RunMetadataPe(string assemblyFull, string signature, string lines, FormatContext context,
         Func<PEReader, MetadataReader, List<string>> produce, CancellationToken cancellationToken, Func<int>? degradedProvider = null)

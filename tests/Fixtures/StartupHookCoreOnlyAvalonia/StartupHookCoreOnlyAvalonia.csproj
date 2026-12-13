@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- SH-F03：只声明当前 SharpSight.Agent.Core、没有框架适配器的真实 Avalonia 11.3 目标。
+       用于验证 Hook 不会把它当成「显式接入」，并只在 Core 可确认兼容时搭配随载荷分发的适配器。 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>ShF03.AvaloniaCoreOnly</AssemblyName>
+    <RootNamespace>ShF03.AvaloniaCoreOnly</RootNamespace>
+    <AvaloniaVersion Condition="'$(AvaloniaVersion)' == ''">11.3.0</AvaloniaVersion>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Desktop" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
+    <ProjectReference Include="..\..\..\src\SharpSight.Agent.Core\SharpSight.Agent.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../AvaloniaSample/App.cs" Link="App.cs" />
+    <Compile Include="../AvaloniaSample/MainWindow.cs" Link="MainWindow.cs" />
+    <Compile Include="../VisualProbes/AvaloniaVisualProbes.cs" Link="VisualProbes/AvaloniaVisualProbes.cs" />
+  </ItemGroup>
+
+</Project>

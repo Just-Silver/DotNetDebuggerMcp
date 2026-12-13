@@ -1,4 +1,5 @@
 using DotNetDebugger.Session;
+using DotNetDebuggerMcp.RuntimeHistory;
 using DotNetDebuggerMcp.Services;
 using ModelContextProtocol.Server;
 
@@ -23,6 +24,7 @@ public static class DebugOutputTool
         if (outputLines <= 0 || active.Output is null) return result;
         var tail = active.Output.Tail(Math.Clamp(outputLines, 1, ProcessOutputCapture.MaxLines), contains);
         if (tail.Count == 0) return result;
+        RuntimeEvidence.RecordClr(active, "clr-output", null, tail);
         var sb = new StringBuilder(result);
         sb.AppendLine();
         sb.AppendLine(string.Format(OutputSectionHeader, tail.Count));
@@ -57,6 +59,7 @@ public static class DebugOutputTool
             return Task.FromResult("当前会话为 attach 附加，未捕获目标输出（仅 debug_launch 启动的会话可捕获）。");
 
         var tail = active.Output.Tail(Math.Clamp(lines, 1, ProcessOutputCapture.MaxLines), contains);
+        RuntimeEvidence.RecordClr(active, "clr-output", null, tail);
         if (tail.Count == 0)
             return Task.FromResult(string.IsNullOrWhiteSpace(contains)
                 ? "目标暂无输出。"

@@ -1,5 +1,6 @@
 using DotNetDebugger.Engine.Models;
 using DotNetDebuggerMcp.Configuration;
+using DotNetDebuggerMcp.RuntimeHistory;
 using DotNetDebuggerMcp.Services;
 using ModelContextProtocol.Server;
 
@@ -46,14 +47,14 @@ public static class DebugControlTool
     /// 超时返回当前状态提示（不报错）。停点现场可直接接 debug_frame。
     /// 返回默认附停点上下文（反编译视图当前语句周边，行号=decompile 输出行号）与目标进程最近控制台输出。
     /// </summary>
-    /// <param name="waitSeconds">最长等待秒数（1-300），默认 10。</param>
+    /// <param name="waitSeconds">默认 0 立即返回，1–300 为最长等待秒数。</param>
     /// <param name="outputLines">随返回附目标输出最近行数，默认 20，0=不附（仅 launch 会话有输出）。</param>
     /// <param name="contains">随返回附的目标输出只保留含该子串的行（忽略大小写），默认空=全部。</param>
     /// <param name="contextLines">停点上下文行数预算，默认见 AppConfig（100），0=不附。</param>
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>停点现场、退出提示或超时提示（可附上下文/目标输出）。</returns>
     [McpServerTool]
-    [Description("查看/等待停点：waitSeconds=0（默认）立即返回当前会话状态（pid/状态/最近停点/退出码）；waitSeconds>0 等待进程停在断点/异常/单步或退出，最多该秒数（已在停点/已退出立即返回）。返回最近停点现场可直接接 debug_frame；默认附停点上下文（反编译视图当前语句周边，行号=decompile 行号，contextLines 可调/0 关闭）与目标进程最近控制台输出（outputLines 可调/0 关闭；contains 只保留含关键字的行）。")]
+    [Description("查看或等待停点。waitSeconds=0（默认）立即返回当前会话状态（pid/状态/最近停点/退出码）。waitSeconds>0 等待同一会话的断点、异常、单步、进程退出或会话关闭。超时返回状态，取消结束等待，会话替换时请重新查询。默认附停点上下文（contextLines 可调，0 关闭）与目标最近控制台输出（outputLines 可调，0 关闭，可用 contains 筛选）。")]
     public static async Task<string> DebugWait(
         [Description("最长等待秒数：0=不等待、立即返回当前状态（默认）；1-300=等待停点。")] int waitSeconds = 0,
         [Description("随返回附目标进程最近控制台输出的行数，默认 20，0=不附（仅 debug_launch 会话有输出）。")] int outputLines = 20,
@@ -67,18 +68,31 @@ public static class DebugControlTool
         // waitSeconds=0：不等待，直接给会话状态快照（等价原 debug_wait；避免 agent 先查再等白跑一轮）
         if (waitSeconds <= 0)
         {
-            var snapshot = await DebugSessionTool.DebugState(contextLines, cancellationToken);
-            return DebugOutputTool.AppendTargetOutput(active, snapshot, outputLines, contains);
+            var snapshot = await DebugSessionTool.DebugState(active, contextLines, cancellationToken);
+            var currentOutput = DebugOutputTool.AppendTargetOutput(active, snapshot, outputLines, contains);
+            cancellationToken.ThrowIfCancellationRequested();
+            return SessionReplacedText(active, DebugSessionService.Manager.Active)
+                ?? currentOutput;
         }
 
         var seconds = Math.Clamp(waitSeconds, 1, 300);
         var stop = await active.Buffer.WaitForStopAsync(TimeSpan.FromSeconds(seconds), cancellationToken);
+        // 旧会话身份复核（Phase 04）：等待期间会话被替换/关闭时，旧 Buffer 的停点与状态不得当作当前会话输出
+        var replaced = SessionReplacedText(active, DebugSessionService.Manager.Active);
+        if (replaced is not null)
+        {
+            DebugSessionService.Manager.Actions.Log("debug_wait", $"{seconds}s", "session-replaced");
+            return replaced;
+        }
         var state = active.Buffer.CurrentState;
+        RuntimeEvidence.RecordClr(active, "clr-wait", null, new { State = state, Stop = stop });
         DebugSessionService.Manager.Actions.Log("debug_wait", $"{seconds}s", stop is not null ? "stopped" : "timeout");
 
         string result;
         if (state == DebugSessionState.Exited)
             result = "进程已退出。";
+        else if (state == DebugSessionState.Detached)
+            result = "会话已断开（Detached）：调试器已 detach，目标进程继续独立运行，本次等待随之结束；重新 attach 后继续观察。";
         else if (stop is not null)
             result = $"已停下。最近停点: {DebugSessionTool.StopText(stop)}。用 debug_frame 观察；debug_continue 继续运行。";
         else if (DebugInspectTool.IsFrozenReadableState(state))
@@ -87,10 +101,12 @@ public static class DebugControlTool
             result = $"等待 {seconds} 秒未停（当前状态: {DebugSessionTool.StateText(state)}）。可再次 debug_wait 继续等待，或 debug_wait 查询。";
 
         // 停点上下文（P4）：仅在停点时有意义；输出尾部/跳过反馈照旧
-        var context = stop is not null ? await StopContextRenderer.RenderAsync(active, contextLines) : null;
+        var context = stop is not null ? await StopContextRenderer.RenderAsync(active, contextLines, cancellationToken) : null;
+        replaced = SessionReplacedText(active, DebugSessionService.Manager.Active);
+        if (replaced is not null) return replaced;
         if (context is not null) result += Environment.NewLine + context;
 
-        var traces = DebugSessionTool.TracesText(active.Buffer);
+        var traces = DebugSessionTool.TracesText(active);
         if (traces is not null) result += Environment.NewLine + traces;
 
         var skipped = DebugSessionTool.SkippedExceptionsText(active.Buffer);
@@ -98,8 +114,22 @@ public static class DebugControlTool
 
         var conditionFailures = DebugSessionTool.ConditionFailuresText(active.Buffer);
         if (conditionFailures is not null) result += Environment.NewLine + conditionFailures;
-        return DebugOutputTool.AppendTargetOutput(active, result, outputLines, contains);
+        result = DebugOutputTool.AppendTargetOutput(active, result, outputLines, contains);
+        cancellationToken.ThrowIfCancellationRequested();
+        return SessionReplacedText(active, DebugSessionService.Manager.Active) ?? result;
     }
+
+    /// <summary>
+    /// 会话身份复核接缝（Phase 04，纯函数；形参用 object 以支持不构造真实会话的确定性单测）：
+    /// 等待入口捕获的会话与当前活动会话不是同一实例（被 Activate 替换、或已 Close/ForceReset 置空）时
+    /// 返回提示——旧会话的停点/状态/事件不得当作当前会话输出；null = 身份未变可继续输出。
+    /// debug_wait 与 debug_run_to 共用。
+    /// </summary>
+    internal static string? SessionReplacedText(object? started, object? current)
+        => ReferenceEquals(started, current)
+            ? null
+            : "等待期间调试会话已被替换或关闭——本次等待到的停点/状态属于旧会话，已不作数"
+              + "（旧会话事件不会带入新会话）。请重新用 debug_wait 查询当前会话状态。";
 
     /// <summary>
     /// 单步执行（进程需已停在断点/异常）。kind：into=进入被调方法 / over=不进入 / out=步出当前方法。

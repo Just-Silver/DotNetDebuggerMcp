@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 
@@ -6,11 +7,13 @@ namespace DotNetDebuggerMcp.Client;
 /// <summary>
 /// 端到端验证执行器：连接 MCP server、列出工具、逐个执行场景，按断言字段判定 PASS/FAIL 并统计失败数。
 /// </summary>
-public sealed class ClientRunner
+public sealed class ClientRunner : IAsyncDisposable
 {
     private readonly McpClient _mcp;
 
     private ClientRunner(McpClient mcp) => _mcp = mcp;
+
+    public ValueTask DisposeAsync() => _mcp.DisposeAsync();
 
     /// <summary>
     /// 累计未通过场景数（含 ListToolsAsync 断言失败）；成功场景不计。
@@ -18,22 +21,74 @@ public sealed class ClientRunner
     public int Failures { get; private set; }
 
     /// <summary>
-    /// 以 Release 方式启动 server 项目并建立 stdio 连接。
+    /// 先显式以 Release 构建 server（构建诊断由本进程接走，绝不混入 server 的 stdio stdout），
+    /// 再以 <c>dotnet &lt;dll&gt;</c> 启动已构建程序集并建立 stdio 连接。
     /// </summary>
     /// <param name="serverProject">server 项目文件路径。</param>
     /// <returns>执行器实例。</returns>
     public static async Task<ClientRunner> ConnectAsync(string serverProject)
     {
+        var serverDll = await BuildAndResolveServerAsync(serverProject);
         var transport = new StdioClientTransport(new()
         {
             Name = "DotNetDebuggerMcp test client",
             Command = "dotnet",
-            // 显式列全四族（等价于默认值），端到端覆盖全工具面；不依赖默认值以免将来漂移。
-            Arguments = ["run", "--project", serverProject, "-c", "Release", "--features=decompile,debug,ui,screenshot"],
+            Arguments = [serverDll],
         });
         var mcp = await McpClient.CreateAsync(transport);
         Console.WriteLine($"=== ServerInstructions: {mcp.ServerInstructions} ===");
         return new ClientRunner(mcp);
+    }
+
+    /// <summary>
+    /// Release 构建 server 并解析产物路径。旧实现用 <c>dotnet run</c> 起 stdio，
+    /// 构建日志可能混入 server stdout 而撕坏协议帧；这里把构建与运行彻底分开。
+    /// </summary>
+    private static async Task<string> BuildAndResolveServerAsync(string serverProject)
+    {
+        Console.WriteLine($"=== BUILD {serverProject} (Release) ===");
+        var buildOutput = await RunDotnetAsync(
+            ["build", serverProject, "-c", "Release", "--nologo", "-v:q"]);
+        if (buildOutput.ExitCode != 0)
+        {
+            throw new InvalidOperationException(
+                $"server Release 构建失败（退出码 {buildOutput.ExitCode}）：{Environment.NewLine}{buildOutput.Output}");
+        }
+
+        // 由项目自身求值 TargetPath（TFM 含平台标签），不手写输出目录。
+        var target = await RunDotnetAsync(
+            ["msbuild", serverProject, "-getProperty:TargetPath", "-p:Configuration=Release", "-nologo"]);
+        var targetPath = target.Output
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .LastOrDefault();
+        if (target.ExitCode != 0 || string.IsNullOrWhiteSpace(targetPath) || !File.Exists(targetPath))
+        {
+            throw new InvalidOperationException(
+                $"无法解析 server 构建产物（退出码 {target.ExitCode}，TargetPath={targetPath}）：{Environment.NewLine}{target.Output}");
+        }
+
+        Console.WriteLine($"=== SERVER {targetPath} ===");
+        return targetPath;
+    }
+
+    /// <summary>运行 dotnet 子命令并完整接走 stdout/stderr（避免污染 MCP stdio 或丢失诊断）。</summary>
+    private static async Task<(int ExitCode, string Output)> RunDotnetAsync(string[] arguments)
+    {
+        var startInfo = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
+
+        using var process = Process.Start(startInfo)
+            ?? throw new InvalidOperationException($"无法启动 dotnet {string.Join(' ', arguments)}");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        return (process.ExitCode, await stdout + (await stderr).Trim());
     }
 
     /// <summary>
@@ -106,19 +161,20 @@ public sealed class ClientRunner
         }
         var text = string.Join(Environment.NewLine, textBlocks.Select(b => b.Text));
 
-        // 断言：ExpectSuccess 为 true 时要求 IsError 为 false；错误提示场景（ExpectSuccess=false）的
-        // 语义是「预期返回错误提示文本」，server 端一切错误均以中文提示文本返回（IsError 恒为 false）， 故错误场景额外要求 IsError 不得为
-        // true——若回归为框架级 Tool Error，即使文本命中也判定失败
+        // 断言：ExpectSuccess 为 true 时要求 IsError 不为 true。错误提示场景（ExpectSuccess=false）
+        // 只要求结果确实表达了失败（由 ExpectedContains 校验中文提示）；业务失败最终可由中文提示文本
+        // 或 IsError 表达，不再强制「IsError 恒为 false」，避免与 Results 的错误边界演进冲突。
         var pass = true;
         if (c.ExpectSuccess && result.IsError == true)
         {
             pass = false;
             Console.WriteLine("[FAIL] 预期成功，但调用结果被标记为错误（IsError=true）。");
         }
-        if (!c.ExpectSuccess && result.IsError == true)
+        if (!c.ExpectSuccess && !result.IsError.GetValueOrDefault()
+            && (c.ExpectedContains is null || !text.Contains(c.ExpectedContains, StringComparison.Ordinal)))
         {
             pass = false;
-            Console.WriteLine("[FAIL] 预期返回中文错误提示，但结果为框架级 Tool Error（IsError=true）。");
+            Console.WriteLine("[FAIL] 预期失败，但结果既未标记 IsError，也未包含预期错误提示。");
         }
         if (c.ExpectedContains is not null && !text.Contains(c.ExpectedContains, StringComparison.Ordinal))
         {

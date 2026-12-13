@@ -1,40 +1,2320 @@
-assembly_info(assembly, lines)
-cache_stats(lines)
-call_edges(assembly, typeName, token, includeExternal, lines)
-call_sequence(assembly, typeName, memberName, token, includeExternal, lines, timeoutSeconds)
-debug_attach(processId)
-debug_breakpoint(action, moduleName, token, ilOffset, typeName, memberName, sourcePath, line, hitCount, mode, condition, id)
-debug_continue(timeoutSeconds)
-debug_evaluate(expression, threadId)
-debug_exceptions(action, typeName)
-debug_frame(threadId, all, names)
-debug_launch(commandLine, timeoutSeconds, workingDirectory, environment)
-debug_modules()
-debug_object(path, depth, limit, threadId)
-debug_output(lines, contains)
-debug_processes(contains)
-debug_run_to(typeName, line, memberName, moduleName, token, ilOffset, timeoutSeconds)
-debug_session(action, exitCode)
-debug_set(path, value, threadId)
-debug_step(kind)
-debug_threads()
-debug_timeline(lines, contains, kind)
-debug_wait(waitSeconds, outputLines, contains, contextLines)
-decompile(assembly, typeName, lines, timeoutSeconds)
-decompile_il(assembly, token, memberName, typeName, lines, timeoutSeconds)
-decompile_member(assembly, typeName, memberName, token, typeToken, lines, timeoutSeconds)
-decompile_to_dir(assembly, outputDir, typeName, project, nestedDirectories, timeoutSeconds)
-dependencies(assembly, typeName, includeExternal, lines)
-field_access(assembly, typeName, fieldName, fieldToken, lines)
-generic_instantiations(assembly, typeName, lines)
-hierarchy(assembly, typeName, includeIndirect, lines)
-interface_usage(assembly, typeName, includeIndirect, lines)
-list_types(assembly, categories, nameContains, namespaceContains, lines)
-screenshot(mode, display, processId, windowTitle, hwnd, clientArea, region, element, frameId, includeCursor, timeoutSeconds, filePath, contains)
-search_literals(assembly, contains, typeName, includeCompilerGenerated, lines)
-signature(assembly, typeName, lines)
-ui_action(process, verb, index, name, type, frameId, direction, lines, windowstate, clickPoint, timeoutSeconds)
-ui_find(process, title, text, type, automationId, limit, scope, depth, timeoutSeconds)
-ui_get(process, what, index, name, type, frameId, timeoutSeconds)
-ui_input(process, value, index, name, type, commit, frameId, timeoutSeconds)
-ui_wait(process, text, type, textChangedFrom, textChangedTo, timeoutSeconds)
+[
+  {
+    "name": "assembly_info",
+    "description": "输出程序集概览：程序集名与版本、目标框架、引用的程序集清单（名+版本）、实体类型计数（过滤编译器生成类型）与入口点。元数据读取秒回，适合作为接触陌生程序集的第一站。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "assembly"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "cache_stats",
+    "description": "查看进程内共享缓存状态：当前占用与上限（判断缓存大小设置是否合适）、条目数、命中率（会话累计）、每条目占用大小（按占用降序，含来源工具、参数与程序集）。无程序集参数，直接调用。结果默认只返回前约 8 KB，可用 lines 拉取条目明细。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "call_edges",
+    "description": "输出双向方法体调用关系清单（元数据秒回，不反编译）：类型级给出本类型调用的内部/外部类型（includeExternal=true）与调用本类型的类型。提供 token 时收敛为反向定位调用该方法的成员。正向展开并反编译被调成员体用 call_sequence；签名级引用用 dependencies。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "typeName": {
+          "description": "类型全名（必填；提供 token 时可不填），格式与 list_types 输出一致",
+          "type": "string",
+          "default": ""
+        },
+        "token": {
+          "description": "方法元数据 token（取 signature 行尾或 #MEMBER 分隔行的 token，如 0x06000005）：按 token 反向定位调用该具体方法的成员，输出 类型全名::成员签名 调用点行；提供时 typeName 可不填、includeExternal 忽略。默认空=类型级双向调用关系",
+          "type": "string",
+          "default": ""
+        },
+        "includeExternal": {
+          "description": "是否同时输出跨程序集外部类型引用（带程序集归属，格式 全名 [程序集名]，默认 false）",
+          "type": "boolean",
+          "default": false
+        },
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "assembly"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "call_sequence",
+    "description": "输出从起始方法出发的正向调用序列，并逐条反编译被调内部成员（序列+成员体一次拿全）。反向『谁调用我』用 call_edges。起始方法按 token 或 typeName+memberName 定位，多匹配先返回 #MEMBER 清单。includeExternal=true 保留并展开跨程序集外部调用。内部被调成员 > 20 个时仅列签名。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "typeName": {
+          "description": "起始方法所属类型全名（格式与 list_types 输出一致）；提供 token 时可不填",
+          "type": "string",
+          "default": ""
+        },
+        "memberName": {
+          "description": "起始方法名子串（忽略大小写）；匹配多个方法时返回 #MEMBER 签名清单，用其中 token 精确定位；提供 token 时可不填",
+          "type": "string",
+          "default": ""
+        },
+        "token": {
+          "description": "起始方法元数据 token（如 0x06000005）：按 token 直接定位起始方法，忽略 memberName，typeName 可不填。默认空=不使用",
+          "type": "string",
+          "default": ""
+        },
+        "includeExternal": {
+          "description": "是否保留并展开跨程序集外部调用（默认 false）。true 时外部调用行保留（格式 全名::成员名 [程序集名]）并尝试解析到磁盘程序集展开为被调方法体子序列，解析失败的行尾标注终止",
+          "type": "boolean",
+          "default": false
+        },
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        },
+        "timeoutSeconds": {
+          "description": "本次反编译超时秒数，默认 30；超时则放弃本次（结果不入缓存），可调大后重试",
+          "type": "integer",
+          "default": 30
+        }
+      },
+      "required": [
+        "assembly"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_attach",
+    "description": "附加到已运行的 .NET 进程进行调试。返回目标 pid、会话 id 与初始状态。进程冻结在附加时刻的执行点，冻结期间即可直接读栈（debug_frame 缺省列全部线程）。可设断点后 debug_continue 运行至停点。若已有活动会话会拒绝（请先 debug_session(action=disconnect)）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "processId": {
+          "description": "目标进程 id（必填）。",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "processId"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_breakpoint",
+    "description": "断点管理（action 默认 set）：set / list（含绑定状态）/ remove（需 id，取 list 输出的 id=N）/ clear。set 四种定位：moduleName+token+ilOffset；typeName+memberName（方法名子串，命中唯一方法）；typeName+line（decompile 行号，需模块已加载）；sourcePath+line（PDB 源码行，模块未加载时登记延迟绑定）。可选 hitCount（第 N 次命中起生效）、mode（stop=命中停 / trace=记录）、condition（P6 子集，为真才停）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "操作类型：set=设置（默认）/ list=列出 / remove=移除 / clear=清空。",
+          "type": "string",
+          "default": "set"
+        },
+        "moduleName": {
+          "description": "模块名（如 DebugTarget.dll）；set 的 token 定位必填，行/成员定位可省。",
+          "type": "string",
+          "default": ""
+        },
+        "token": {
+          "description": "方法 token（0x06000005，从 signature 行尾或 #MEMBER 取）；set 时提供则按 token 定位。",
+          "type": "string",
+          "default": ""
+        },
+        "ilOffset": {
+          "description": "IL offset，默认 0（方法入口）。",
+          "type": "integer",
+          "default": 0
+        },
+        "typeName": {
+          "description": "类型全名；set 时与 memberName 组合按成员级定位，或与 line 组合按反编译视图行定位。",
+          "type": "string",
+          "default": ""
+        },
+        "memberName": {
+          "description": "成员名（方法，子串忽略大小写）；set 时与 typeName 组合按成员级定位。",
+          "type": "string",
+          "default": ""
+        },
+        "sourcePath": {
+          "description": "源文件路径（绝对/相对/仅文件名）；set 时与 line 组合按 PDB 源码行定位。",
+          "type": "string",
+          "default": ""
+        },
+        "line": {
+          "description": "行号（1-based）：typeName 方式=decompile 输出行号；sourcePath 方式=源码行号。",
+          "type": "integer",
+          "default": 0
+        },
+        "hitCount": {
+          "description": "开始生效的命中次数：第 N 次命中起每次都停/记录，默认 1=每次。",
+          "type": "integer",
+          "default": 1
+        },
+        "mode": {
+          "description": "命中行为：stop=命中停进程（默认）；trace=命中不停、快照变量记轨迹。",
+          "type": "string",
+          "default": "stop"
+        },
+        "condition": {
+          "description": "条件表达式（P6 子集），默认空=无条件；为真才停/记。",
+          "type": "string",
+          "default": ""
+        },
+        "id": {
+          "description": "断点 id（remove 必填，取值见 list 输出的 id=N）。",
+          "type": "integer",
+          "default": 0
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_continue",
+    "description": "继续执行被调试进程（异步返回，不等停）。进程会在下个断点/异常/退出时停下；用 debug_wait 确认 Stopped 后 debug_frame 观察。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "timeoutSeconds": {
+          "description": "继续操作等待秒数上限，默认 30。",
+          "type": "integer",
+          "default": 30
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_evaluate",
+    "description": "求值表达式读当前值（纯读，进程需停在断点/异常）。支持字面量、成员访问 a.b.c、数组/字符串下标 a[i]、一元 !、单次比较、异常伪根 $exception。属性按字段约定降级（X→_x→_X→<X>k__BackingField），未命中列出可用字段。不支持算术、方法调用、赋值、链式比较。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "expression": {
+          "description": "表达式（默认空 → 返回缺参提示），如 user.Id、bag._items[3].Name、i == retryCount、!done。",
+          "type": "string",
+          "default": ""
+        },
+        "threadId": {
+          "description": "线程 id；缺省 0 = 用最近停点线程。",
+          "type": "integer",
+          "default": 0
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_exceptions",
+    "description": "异常断点与异常观察（action 默认 set）：set=设置 first-chance 异常断点（typeName 空=全部异常停下；否则类型全名相等或以「.typeName」结尾才停，不匹配的跳过并在 debug_wait 提示），clear=清除断点（异常不再停下）；observe=开启异常观察捕获——按真实阶段(first-chance/user-first-chance/catch-handler/unhandled)记录类型/消息/位置证据到有界历史，**不暂停进程**，本会话预算 500 条、达上限自动停止；unobserve=停止观察；status=查看当前配置状态与已发生异常事件（当前状态与事件分离展示）。默认不暂停任何异常；观察到的事件也可在 debug_timeline 查看。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "操作类型：set=设置断点（默认）/ clear=清除断点 / observe=开启观察捕获 / unobserve=关闭观察捕获 / status=查看状态与已发生事件。",
+          "type": "string",
+          "default": "set"
+        },
+        "typeName": {
+          "description": "异常类型名（set 用）：全名（System.DivideByZeroException）或短名（DivideByZeroException），忽略大小写；空 = 全部异常停下。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_frame",
+    "description": "一次读取停点现场：调用栈 + 当前帧变量。缺省读最近停点线程；threadId 指定线程；all=true 或初始冻结态列全部托管线程的栈。names 为变量名白名单（逗号分隔，忽略大小写，空=全量）；异常停点可用 $exception 查看异常对象。停在 async 状态机帧读不到栈时改用 debug_breakpoint(action=set) typeName+line。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "description": "线程 id；缺省 0 = 用最近停点线程。",
+          "type": "integer",
+          "default": 0
+        },
+        "all": {
+          "description": "列出全部托管线程的调用栈（默认 false=只读单线程；初始冻结态自动启用）。",
+          "type": "boolean",
+          "default": false
+        },
+        "names": {
+          "description": "变量名白名单（逗号分隔，忽略大小写，默认空=全量）。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_launch",
+    "description": "启动并附加一个 .NET 进程进行调试（异步返回，不等停点）。进程冻结在 Main 前的初始同步点——**冻结期间即可直接读栈**（debug_frame 缺省列全部线程），任意 .NET 程序无需启动配合即可从第一行业务代码前调试：设断点（未加载模块自动登记待绑定）后 debug_continue。返回会话 id、实际生效工作目录，进程已冻结在 Main 前（实时状态经 debug_wait 查询）；命中断点后用 debug_wait/debug_frame 查询。agent=true 时额外请求 Startup Hook 自动接入运行时 UI Agent（默认 false=纯 CLR 调试不变；不等待 Agent Ready，Hook 预检失败只附诊断，不影响启动/调试）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "commandLine": {
+          "description": "目标可执行文件路径（可含参数，如 DebugTarget.exe 3 8；支持带引号路径与 dotnet <dll>），相对当前工作目录（必填）。",
+          "type": "string"
+        },
+        "timeoutSeconds": {
+          "description": "等待目标 CLR 启动的秒数上限，默认 30。",
+          "type": "integer",
+          "default": 30
+        },
+        "workingDirectory": {
+          "description": "目标进程工作目录（默认空=目标 exe/dll 所在目录——对齐手动启动，目标产物写自己目录）。可显式传目录覆盖（如 Web 应用传其 bin 或 publish 目录）。",
+          "type": "string",
+          "default": ""
+        },
+        "environment": {
+          "description": "附加环境变量，KEY=VALUE 多行或分号分隔（默认空=继承 server 环境）。DOTNET_STARTUP_HOOKS 路径列表须单独一行，保留列表内分号。",
+          "type": "string",
+          "default": ""
+        },
+        "agent": {
+          "description": "是否同时请求 Startup Hook 自动接入运行时 UI Agent（默认 false=纯 CLR 调试保持不变）。需目标 .NET 8+；预检失败只返回诊断，目标仍正常启动/调试。",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "commandLine"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_modules",
+    "description": "列出当前调试会话已加载的模块（短名 + 磁盘路径）。用于确认目标程序集是否已加载（断点待绑定/行断点定位排障）——行/成员/源码行断点定位要求模块已加载。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_object",
+    "description": "查看对象/数组的下一级结构（受控递归下钻，进程需停）：path 用 P6 文法定位对象（根=栈顶帧局部/参数，支持 $exception 伪根），depth 递归层数（默认 2，上限 6），limit 每层字段/元素上限（默认 32，范围 1-128），同路径环输出 <cyclic>。返回 children 递归清单。与 debug_evaluate 分工：debug_evaluate 取标量值，debug_object 探索对象结构。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "对象路径（默认空 → 返回缺参提示），如 order.Customer、$exception.InnerException（根为栈顶帧局部/参数名）。",
+          "type": "string",
+          "default": ""
+        },
+        "depth": {
+          "description": "递归深度（默认 2，范围 1-6）。",
+          "type": "integer",
+          "default": 2
+        },
+        "limit": {
+          "description": "每层字段/元素上限（默认 32，范围 1-128）。",
+          "type": "integer",
+          "default": 32
+        },
+        "threadId": {
+          "description": "线程 id；缺省 0 = 用最近停点线程。",
+          "type": "integer",
+          "default": 0
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_output",
+    "description": "查看被调试进程的控制台输出（stdout/stderr，旧→新）。进程运行中也可随时调用。仅 debug_launch 启动的会话可捕获输出（attach 已运行进程无法重定向其输出）。高频日志淹没时用 contains 筛关键行（如 Now listening/Content root/error，忽略大小写）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "lines": {
+          "description": "返回最近行数，默认 50，范围 1-2000。",
+          "type": "integer",
+          "default": 50
+        },
+        "contains": {
+          "description": "只返回含该子串的行（忽略大小写），默认空=全部。如 contains=\"Now listening\" / contains=\"error\"。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_processes",
+    "description": "列出本机可附加的 .NET 进程（pid、进程名、CLR 版本；调试器自身已排除）。用于找到目标进程 id 后 debug_attach(processId) 附加调试。进程名子串过滤可用 contains。存在当前会话目标时，其 .NET 子孙进程行尾标注「← 会话目标(X) 的子进程/第N代孙进程（父 Y）」并附切换引导（单活动会话：需停当前会话后 debug_attach 子进程单独调试）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "contains": {
+          "description": "进程名子串过滤（忽略大小写），缺省空 = 列出全部 .NET 进程。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_run_to",
+    "description": "运行到目标位置后停下（对标 VS 运行到光标处）：设一次性临时断点并继续运行，命中即停、临时断点自动移除。定位同 debug_breakpoint：token（moduleName+token+ilOffset）或 typeName+line（decompile 行号）或 typeName+memberName。超时/命中其它断点/进程退出均返回提示并清理临时断点。边界：目标必须会被进程自然执行到，否则等到超时——此类场景改用普通断点 + debug_continue。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "typeName": {
+          "description": "类型全名（与 decompile 输出同格式，默认空）；与 line 组合按反编译视图行定位，或与 memberName 组合按成员级定位——typeName+line / typeName+memberName 二选一必填。",
+          "type": "string",
+          "default": ""
+        },
+        "line": {
+          "description": "行号（1-based，decompile 输出行号，默认 0=未提供）；与 typeName 组合按反编译视图行定位。",
+          "type": "integer",
+          "default": 0
+        },
+        "memberName": {
+          "description": "成员名（方法，子串忽略大小写，默认空=不启用）；与 typeName 组合按成员级定位——命中唯一方法即设临时断点（line 忽略）。",
+          "type": "string",
+          "default": ""
+        },
+        "moduleName": {
+          "description": "模块名（如 DebugTarget.dll，默认空）；行/成员定位省缺时在已加载模块中解析。",
+          "type": "string",
+          "default": ""
+        },
+        "token": {
+          "description": "方法元数据 token（0x06 开头，取 signature 行尾，默认空=不启用）；提供时按 token 定位，typeName 可不填。",
+          "type": "string",
+          "default": ""
+        },
+        "ilOffset": {
+          "description": "IL 偏移（默认 0=方法入口）；token 定位时使用。",
+          "type": "integer",
+          "default": 0
+        },
+        "timeoutSeconds": {
+          "description": "等待命中秒数上限，默认 30。",
+          "type": "integer",
+          "default": 30
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_session",
+    "description": "调试会话收尾（action 必填）：disconnect=断开调试、目标继续独立运行 / terminate=强制结束目标进程（默认退出码 0）/ reset=强制释放会话但不杀目标（用于 disconnect 失败或会话状态不一致时收口）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "操作类型：disconnect / terminate / reset（必填）。",
+          "type": "string"
+        },
+        "exitCode": {
+          "description": "目标进程退出码（仅 terminate，默认 0）。",
+          "type": "integer",
+          "default": 0
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_set",
+    "description": "改写停点现场的值（进程需停在断点/异常）：局部变量/参数/对象字段/数组元素，返回「原值 → 新值」回显。path 同 debug_evaluate。value 为字符串，支持 null / true|false / 数字（0x 或十进制，可带 m/f/d 后缀，整型拒后缀）/ 同帧另一对象路径（引用重定向）。不支持 readonly/const/静态字段、构造对象、改字符串内容、表达式；decimal 与 enum 对象字段 v1 降级。风险：写内存可能崩目标；重定向无类型校验。OutcomeUnknown 时先核对原会话及现场值，勿直接重试。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "目标路径（必填），如 scores[2]、b.A、i、cfg.Current（根为栈顶帧局部/参数名）。",
+          "type": "string"
+        },
+        "value": {
+          "description": "新值（必填）：null / true|false / 数字（无符号 0x 十六进制，或带符号十进制整数/小数/科学计数，可带 m/f/d 后缀）/ 同帧对象路径（引用重定向）。",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "线程 id；缺省 0 = 用最近停点线程。",
+          "type": "integer",
+          "default": 0
+        }
+      },
+      "required": [
+        "path",
+        "value"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_step",
+    "description": "单步执行（进程需停在断点/异常）。kind：into=进入被调方法 / over=不进入 / out=步出。命令提交后进程停在新位置（通常瞬时），用 debug_wait 等停再 debug_frame 观察。停在 async 状态机帧（<Foo>d__N）时附引导：改用 debug_breakpoint typeName+line 断源码 await 行，勿 step into MoveNext。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "单步类型：into=进入被调方法 / over=不进入 / out=步出当前方法，默认 over。",
+          "type": "string",
+          "default": "over"
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_threads",
+    "description": "列出被调试进程的托管线程（线程 id）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_timeline",
+    "description": "查看当前会话的日志+事件+agent 动作统一时间线（按时间对齐复盘）。三源：目标输出（log，仅 launch）、调试事件（bp/step/exc/skip/obs/trc/state/engine；obs=显式开启后记录的异常阶段观察，不暂停进程）、agent 动作（act）。lines 取最近 N 条（默认 100）；contains 子串过滤；kind 按源筛选。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "lines": {
+          "description": "取最近 N 条（默认 100）。",
+          "type": "integer",
+          "default": 100
+        },
+        "contains": {
+          "description": "子串过滤（忽略大小写），只保留文本含该子串的行。",
+          "type": "string",
+          "default": ""
+        },
+        "kind": {
+          "description": "按源筛选：all/log/act/bp/step/exc/skip/obs/trc/state/engine。obs=显式开启的非暂停异常观察。",
+          "type": "string",
+          "default": "all"
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "debug_wait",
+    "description": "查看或等待停点。waitSeconds=0（默认）立即返回当前会话状态（pid/状态/最近停点/退出码）。waitSeconds>0 等待同一会话的断点、异常、单步、进程退出或会话关闭。超时返回状态，取消结束等待，会话替换时请重新查询。默认附停点上下文（contextLines 可调，0 关闭）与目标最近控制台输出（outputLines 可调，0 关闭，可用 contains 筛选）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "waitSeconds": {
+          "description": "最长等待秒数：0=不等待、立即返回当前状态（默认）；1-300=等待停点。",
+          "type": "integer",
+          "default": 0
+        },
+        "outputLines": {
+          "description": "随返回附目标进程最近控制台输出的行数，默认 20，0=不附（仅 debug_launch 会话有输出）。",
+          "type": "integer",
+          "default": 20
+        },
+        "contains": {
+          "description": "随返回附的目标输出只保留含该子串的行（忽略大小写），默认空=全部。高频日志下筛关键行。",
+          "type": "string",
+          "default": ""
+        },
+        "contextLines": {
+          "description": "停点上下文行数预算：方法完整行数 ≤ 预算显示整个函数，超出按当前语句截取预算行；默认 100，0=不附上下文",
+          "type": "integer",
+          "default": 100
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "decompile",
+    "description": "反编译指定类型的源码到标准输出（类型级，含全部成员）。输出每行带行号，可直接引用具体行。单成员反编译用 decompile_member；需要完整源码写盘用 decompile_to_dir。未找到类型时返回相近类型名提示。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "typeName": {
+          "description": "要反编译的类型全名，格式与 list_types 输出一致（命名空间.类型，嵌套类型用 + 或 . 分隔，泛型带 arity 如 GenericBox`1）",
+          "type": "string"
+        },
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        },
+        "timeoutSeconds": {
+          "description": "本次反编译超时秒数，默认 30；超时则放弃本次（结果不入缓存），可调大后重试",
+          "type": "integer",
+          "default": 30
+        }
+      },
+      "required": [
+        "assembly",
+        "typeName"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "decompile_il",
+    "description": "反汇编方法体为 IL（async 状态机等反编译为 C# 失败/难读时的兜底）。定位二选一：token（0x06，signature 行尾取）或 memberName（可配 typeName，多匹配列候选）。仅接受方法；字段/属性/事件 token 返回提示。行号体系独立于 decompile 视图。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "token": {
+          "description": "方法定义元数据 token，0x 开头的十六进制，如 0x06000005（取 signature 行尾或 #MEMBER 分隔行的 token；与 memberName 二选一）",
+          "type": "string",
+          "default": ""
+        },
+        "memberName": {
+          "description": "成员名子串（忽略大小写；未提供 token 时按成员名定位唯一方法，与 decompile_member 一致）",
+          "type": "string",
+          "default": ""
+        },
+        "typeName": {
+          "description": "限定在指定类型内按成员名定位，类型全名（格式与 list_types 输出一致；默认空=跨程序集）",
+          "type": "string",
+          "default": ""
+        },
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        },
+        "timeoutSeconds": {
+          "description": "本次反编译超时秒数，默认 30；超时则放弃本次（结果不入缓存），可调大后重试",
+          "type": "integer",
+          "default": 30
+        }
+      },
+      "required": [
+        "assembly"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "decompile_member",
+    "description": "反编译一个或多个成员的实现体（整类型源码用 decompile）。memberName 子串定位（忽略大小写，默认排除属性/事件访问器）：给 typeName 限定类型，省略则跨程序集搜索。多匹配合并输出，各成员前有 #MEMBER 分隔行（含 token，可闭环本工具）；> 20 个仅列签名。也可用 token 直定位，typeToken 在类型名歧义时消歧。无匹配附相近名。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "typeName": {
+          "description": "在指定类型内搜索成员，类型全名（格式与 list_types 输出一致）；省略则跨程序集搜索全部类型（提供 token 时可不填）",
+          "type": "string",
+          "default": ""
+        },
+        "memberName": {
+          "description": "成员名子串（忽略大小写），匹配到的成员全部反编译（必填；提供 token 时可不填）",
+          "type": "string",
+          "default": ""
+        },
+        "token": {
+          "description": "按元数据 token 直接反编译单个成员（取 signature 行尾或 #MEMBER 分隔行的 token，如 0x06000005）；提供时忽略 memberName，typeName 可不填",
+          "type": "string",
+          "default": ""
+        },
+        "typeToken": {
+          "description": "按类型定义 token（0x02 开头）精确定位类型后再搜索成员；提供时按 typeToken 定位（忽略 typeName），typeName 存在歧义时可用于消歧",
+          "type": "string",
+          "default": ""
+        },
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        },
+        "timeoutSeconds": {
+          "description": "本次反编译超时秒数，默认 30；超时则放弃本次（结果不入缓存），可调大后重试",
+          "type": "integer",
+          "default": 30
+        }
+      },
+      "required": [
+        "assembly"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "decompile_to_dir",
+    "description": "将程序集反编译写入指定目录（结果在磁盘而非标准输出，不受输出量截断，写盘后可直接读取源码文件）。默认单文件布局：每个类型一个 {TypeName}.decompiled.cs（typeName 支持逗号分隔多类型；省略则全量）。project=true 时改为可编译项目形式（含 {程序集名}.csproj、按命名空间嵌套目录）；项目模式下 typeName 不生效（整程序集）。未找到的类型在结果中提示，部分成功也算成功。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "outputDir": {
+          "description": "反编译结果的写入目录。",
+          "type": "string"
+        },
+        "typeName": {
+          "description": "仅反编译指定类型，类型全名；支持逗号分隔多个类型批量写盘（每个类型一个 .decompiled.cs 文件）；省略则反编译整个程序集（默认空=全量；project=true 时忽略）",
+          "type": "string",
+          "default": ""
+        },
+        "project": {
+          "description": "是否以可编译项目形式输出（含 csproj 与命名空间目录，默认 false=单文件布局）",
+          "type": "boolean",
+          "default": false
+        },
+        "nestedDirectories": {
+          "description": "项目模式下是否按命名空间嵌套目录（默认 true；project=false 时忽略）",
+          "type": "boolean",
+          "default": true
+        },
+        "timeoutSeconds": {
+          "description": "本次反编译写盘超时秒数，默认 30；全量写盘大程序集可调大",
+          "type": "integer",
+          "default": 30
+        }
+      },
+      "required": [
+        "assembly",
+        "outputDir"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "dependencies",
+    "description": "输出指定类型成员签名（方法参数/返回、字段、属性、事件类型）引用的程序集内部类型，以及程序集内哪些类型签名引用了它（反向扫描）。includeExternal=true 时追加输出跨程序集外部类型（格式 全名 [程序集名]）。不含继承关系（用 hierarchy）。未找到类型时返回相近类型名提示。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "typeName": {
+          "description": "类型全名（必填），格式与 list_types 输出一致",
+          "type": "string",
+          "default": ""
+        },
+        "includeExternal": {
+          "description": "是否同时输出跨程序集外部类型引用（带程序集归属，格式 全名 [程序集名]，默认 false）",
+          "type": "boolean",
+          "default": false
+        },
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "assembly"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "field_access",
+    "description": "追踪指定字段在程序集内的读取/写入/取地址位置：反向扫描全部类型的方法体，输出读取/写入/取地址三段来源成员（类型全名::成员签名，空段输出（无））。按 fieldToken（0x04 开头）或 typeName+fieldName（忽略大小写，typeName 省略时跨程序集搜索）定位字段；字段名匹配多个时返回 #MEMBER 签名清单，用其中 token 作 fieldToken 精确定位。适用于判断字段是否仍被使用。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "typeName": {
+          "description": "字段所属类型全名（格式与 list_types 输出一致）；省略则跨程序集按 fieldName 搜索全部类型（提供 fieldToken 时可不填）",
+          "type": "string",
+          "default": ""
+        },
+        "fieldName": {
+          "description": "字段名子串（忽略大小写，必填；提供 fieldToken 时可不填）；匹配多个字段时返回 #MEMBER 签名清单，用其中 token 作 fieldToken 精确定位",
+          "type": "string",
+          "default": ""
+        },
+        "fieldToken": {
+          "description": "字段元数据 token（0x04 开头，如 0x04000005）：提供时按 token 直接定位字段，忽略 fieldName。默认空=按 fieldName 搜索",
+          "type": "string",
+          "default": ""
+        },
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "assembly"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "generic_instantiations",
+    "description": "输出指定泛型类型在程序集内被具体实例化的使用点两段：成员签名中的实例化（如 GenericBox<int>）与方法体调用中的实例化（如 new GenericBox<int>()、调用泛型方法 Echo<int>）。空段输出（无）占位。typeName 可带 arity（GenericBox`1）也可省略（GenericBox，短名亦命中）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "typeName": {
+          "description": "泛型类型全名（必填），可带 arity（GenericBox`1）或省略（GenericBox），短名亦命中；格式与 list_types 输出一致",
+          "type": "string",
+          "default": ""
+        },
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "assembly"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "hierarchy",
+    "description": "输出指定类型的继承/接口关系：基类链（上溯 System.Object）、实现的接口、程序集内直接继承/实现它的类型。includeIndirect=true 时继承段含全部间接后代（接口的所有实现者及其子类、基类的所有子孙），一次拿全。接口的完整使用情况（实现者+调用点+签名引用）请用 interface_usage。未找到类型时返回相近类型名提示。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "typeName": {
+          "description": "类型全名（必填），格式与 list_types 输出一致",
+          "type": "string",
+          "default": ""
+        },
+        "includeIndirect": {
+          "description": "是否包含间接后代（如接口的所有实现者、基类的所有子孙，默认 false）",
+          "type": "boolean",
+          "default": false
+        },
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "assembly"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "interface_usage",
+    "description": "输出接口的一次性组合视图：实现者（includeIndirect=true 含间接实现者）、方法体调用接口成员的调用点、签名引用该接口的类型——无需再分别调 hierarchy/call_edges/dependencies。空段输出（无）。非接口类型会提示改用 hierarchy。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "typeName": {
+          "description": "接口类型全名（必填），格式与 list_types 输出一致",
+          "type": "string",
+          "default": ""
+        },
+        "includeIndirect": {
+          "description": "是否包含全部间接实现者（如接口的子接口、实现者及其子类，默认 false）",
+          "type": "boolean",
+          "default": false
+        },
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "assembly"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "list_types",
+    "description": "列出程序集中指定类别的实体类型，默认过滤编译器生成类型（async 状态机、闭包/显示类等）。支持 nameContains 按类型名子串过滤、namespaceContains 按命名空间子串过滤（均忽略大小写）。输出行首类别前缀（如 class Foo.Bar）可直接复制作 typeName 使用。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "categories": {
+          "description": "实体类型类别：c=class, i=interface, s=struct, d=delegate, e=enum。可组合多个字母，如 csi。",
+          "type": "string"
+        },
+        "nameContains": {
+          "description": "类型名子串过滤，忽略大小写（默认空=不过滤）",
+          "type": "string",
+          "default": ""
+        },
+        "namespaceContains": {
+          "description": "命名空间子串过滤，忽略大小写（默认空=不过滤），嵌套类型按最外层声明类型归属",
+          "type": "string",
+          "default": ""
+        },
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "assembly",
+        "categories"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "runtime_history",
+    "description": "查询本宿主已采集的运行时证据。先用实例、应用、种类、目标或时间范围查索引，再用 id 取一条内容。翻页保留相同筛选和 throughId，使用 nextAfterId 继续。evictedThroughId 是已淘汰边界。证据来自当时的运行实例，操作前须重新取得当前实例及目标。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "description": "Agent InstanceId 或 CLR 会话标识，精确匹配。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "application": {
+          "description": "进程名，精确匹配且忽略大小写。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "pid": {
+          "description": "采集时的进程 ID。PID 会被系统复用，配合 instance 区分运行实例。",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "kind": {
+          "description": "证据种类，使用索引中的 kind 值精确匹配。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "subject": {
+          "description": "证据关联的节点号、对象引用、线程号或属性，使用索引中的 subject。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "sinceUtc": {
+          "description": "采集时刻下界（包含，ISO 8601，带时区）。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "untilUtc": {
+          "description": "采集时刻上界（包含，ISO 8601，带时区）。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "id": {
+          "description": "按索引记录 ID 读取一条历史证据。省略时查询索引。",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "afterId": {
+          "description": "索引仅返回此 ID 之后的记录。第一页省略。",
+          "type": "integer",
+          "default": 0
+        },
+        "throughId": {
+          "description": "保留第一页返回的 throughId，排除翻页期间新增记录。第一页省略。",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "limit": {
+          "description": "每页最多返回的索引条数，范围 1–100。",
+          "type": "integer",
+          "default": 25
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "observedUtc": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "target": {
+                "type": "object",
+                "properties": {
+                  "domain": {
+                    "type": "string"
+                  },
+                  "instance": {
+                    "type": "string"
+                  },
+                  "pid": {
+                    "type": "integer"
+                  },
+                  "application": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "domain",
+                  "instance",
+                  "pid",
+                  "application"
+                ]
+              },
+              "kind": {
+                "type": "string"
+              },
+              "subject": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "evidenceRetained": {
+                "type": "boolean"
+              },
+              "evidenceUnavailableReason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "observedUtc",
+              "target",
+              "kind",
+              "subject",
+              "evidenceRetained",
+              "evidenceUnavailableReason"
+            ]
+          }
+        },
+        "throughId": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "nextAfterId": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "evictedThroughId": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "entry": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "id": {
+              "type": "integer"
+            },
+            "observedUtc": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "target": {
+              "$ref": "#/properties/entries/items/properties/target"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "subject": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "evidenceRetained": {
+              "type": "boolean"
+            },
+            "evidenceUnavailableReason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "observedUtc",
+            "target",
+            "kind",
+            "subject",
+            "evidenceRetained",
+            "evidenceUnavailableReason"
+          ]
+        },
+        "evidence": true
+      },
+      "required": [
+        "entries",
+        "throughId",
+        "nextAfterId",
+        "evictedThroughId",
+        "entry",
+        "evidence"
+      ]
+    }
+  },
+  {
+    "name": "screenshot",
+    "description": "截取已注入 Agent 的 WPF/Avalonia 窗口或控件，返回框架原生 PNG；不要求 CLR 调试会话。只提供原生渲染，错误不重试。同名窗口歧义时拒绝；优先指定 instance 或 processId。PNG 编码为 base64 后达到 2 MB 或指定 filePath 时只落盘；写盘失败不转内联。独立合成的原生子表面可能未被捕获，不保证完整窗口合成。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "description": "截图模式（默认 auto）：auto=有 element 推断 element，否则按 processId/windowTitle/instance 推断 window；window=目标应用窗口；element=目标控件。仅支持 auto/window/element。",
+          "type": "string",
+          "default": "auto"
+        },
+        "processId": {
+          "description": "目标进程 pid（0=未提供；按 pid 解析已注入运行时 Agent）。",
+          "type": "integer",
+          "default": 0
+        },
+        "windowTitle": {
+          "description": "窗口标题（默认空；忽略大小写，精确匹配优先）：匹配目标实际窗口。只给标题时先按发现记录的主窗标题定位实例；标题有变化、次级窗或歧义时，请同时指定 processId 或 instance。",
+          "type": "string",
+          "default": ""
+        },
+        "element": {
+          "description": "mode=element 用：控件序号（需先 ui_find，并同时给 frameId）或控件名/AutomationId/Text 子串；名称匹配必须唯一。无 frameId 时按名称实时查找，不信任旧快照；过滤/截断快照不会被当作全局唯一。",
+          "type": "string",
+          "default": ""
+        },
+        "frameId": {
+          "description": "ui_find 返回的帧号（0=不校验）：非 0 时元素/窗口节点与输出帧都来自该快照，窗口标题也必须与该快照一致；element 序号必须搭配该帧的快照。",
+          "type": "integer",
+          "default": 0
+        },
+        "timeoutSeconds": {
+          "description": "发现及 Agent 调用的总等待秒数（默认 5，范围 0-30）。0 不等待注册；若已发现目标，IPC 最多等 2 秒。每阶段最多发一次请求；不含本地写盘。",
+          "type": "integer",
+          "default": 5
+        },
+        "filePath": {
+          "description": "非空=落盘到该路径（支持 `%VAR%` 环境变量；相对路径以临时目录 %TEMP%\\DotNetDebuggerMcp\\screenshots 为基准，不写入当前工作目录）；空=仅当图片超过内联阈值时自动落盘。落盘时只回文本+绝对路径，不附图片块；显式落盘失败直接返回错误，不退回内联图片。",
+          "type": "string",
+          "default": ""
+        },
+        "instance": {
+          "description": "已注入运行时 Agent 的实例标识（InstanceId 或 pid）；与 processId/windowTitle 同时给出时会校验一致性。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "search_literals",
+    "description": "在方法体的字符串字面量中按子串反查成员（忽略大小写）：扫描全部（或 typeName 限定）类型的方法体，匹配业务文案、SQL 片段、配置 Key 等，输出每行 类型全名::成员签名 字符串值 成员token（token 可直接用于 decompile_member 反编译对应成员）。同一成员内多个匹配各占一行，匹配数可能很多。默认跳过编译器生成类型；async/lambda 方法里的字面量位于生成的状态机/闭包类型内，需 includeCompilerGenerated=true 才可见。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "contains": {
+          "description": "要搜索的字符串字面量子串，匹配忽略大小写。",
+          "type": "string"
+        },
+        "typeName": {
+          "description": "限定仅在指定类型内反查，类型全名（格式与 list_types 输出一致）；省略则跨程序集全部类型（默认空=全程序集）",
+          "type": "string",
+          "default": ""
+        },
+        "includeCompilerGenerated": {
+          "description": "是否包含编译器生成类型（async 状态机/lambda 闭包等，默认 false=跳过）；要找 async/lambda 方法里的字面量时置 true。",
+          "type": "boolean",
+          "default": false
+        },
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "assembly",
+        "contains"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "signature",
+    "description": "输出指定类型全部成员（字段/方法/属性/事件）每成员一行 C# 签名，作 API 地图。每行行尾附成员 token（如 0x06000005），可直接用于 decompile_member 的 token 参数反编译该成员。未找到类型时返回相近类型名提示。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "assembly": {
+          "description": "目标程序集文件路径（.dll 或 .exe），可为相对当前工作目录的路径（必填）",
+          "type": "string"
+        },
+        "typeName": {
+          "description": "目标类型全名（必填），格式与 list_types 输出一致",
+          "type": "string",
+          "default": ""
+        },
+        "lines": {
+          "description": "按行号范围读取结果，格式 \"start-end\"（1-based 含两端），如 \"200-400\"；缺省返回前约 8 KB，长结果用本参数拉后续",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "assembly"
+      ]
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_action",
+    "description": "由 WPF/Avalonia 进程内 Agent 按 verb 执行控件语义动作、命令或 Click 路由事件。优先用 ui_find 的 node 精确定位，index 必须带 frameId。command 执行命令并在 CanExecute 前后核验目标、在进入 CanExecute 与 Execute 前复核截止/取消，ExecuteReturned 表示同步调用已返回；raise-click 只派发 Click。focus/windowstate 等可能改变真实前台或键盘焦点，需显式授权。应用处理器也可能改变焦点。Dispatched 只确认派发，业务状态请用 ui_get/ui_wait 核验。OutcomeUnknown 先查实际状态。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "process": {
+          "description": "目标进程：pid 或进程名子串（默认空；未提供 node 或 instance 时必填）。",
+          "type": "string",
+          "default": ""
+        },
+        "verb": {
+          "description": "操作（必填；默认空）：invoke / toggle / select / expand / collapse / scroll / scrollintoview / command / raise-click / focus / windowstate。不支持时不改用其他操作。",
+          "type": "string",
+          "default": ""
+        },
+        "index": {
+          "description": "上次 ui_find 返回序号（>=0 优先于 name/type 定位；默认 -1 用 name/type）。",
+          "type": "integer",
+          "default": -1
+        },
+        "name": {
+          "description": "控件名/文本（Name/AutomationId/Text 子串忽略大小写）。",
+          "type": "string",
+          "default": ""
+        },
+        "type": {
+          "description": "控件类型（Button/Text/Edit/List 等）。",
+          "type": "string",
+          "default": ""
+        },
+        "frameId": {
+          "description": "ui_find 帧号（默认 0）；使用 index 时必填，过期则拒绝。",
+          "type": "integer",
+          "default": 0
+        },
+        "direction": {
+          "description": "滚动方向（verb=scroll 时必填）：up / down。",
+          "type": "string",
+          "default": ""
+        },
+        "lines": {
+          "description": "滚动行数（verb=scroll 用，默认 0=3，范围 1-100）。",
+          "type": "integer",
+          "default": 0
+        },
+        "windowstate": {
+          "description": "窗口状态（verb=windowstate 时必填）：normal / maximized / minimized。",
+          "type": "string",
+          "default": ""
+        },
+        "commandName": {
+          "description": "verb=command 时可选的命令属性名；省略则要求控件只有一个命令槽。",
+          "type": "string",
+          "default": ""
+        },
+        "timeoutSeconds": {
+          "description": "定位和动作共用的总预算秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        },
+        "instance": {
+          "description": "已注入 Agent 的实例标识（InstanceId 或 pid）；多实例歧义时必填。",
+          "type": "string",
+          "default": ""
+        },
+        "allowForegroundChange": {
+          "description": "允许该操作改变真实前台或键盘焦点（默认 false）；focus / windowstate 必须显式开启，其他存在相同风险的操作也会拒绝未授权调用。",
+          "type": "boolean",
+          "default": false
+        },
+        "node": {
+          "description": "ui_find 返回的 node=instanceId:nodeId（默认空）。精确定位时只传 node，可选同一完整 instance；不能与 process/index/name/type/frameId 合用。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_appearance",
+    "description": "读取 WPF/Avalonia 控件的样式声明、当前模板与已生成节点，或实际可观测的主题状态。样式和模板用 scan.isComplete 及 scan.gaps 说明扫描缺口。不会应用模板或切换主题。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "ui_find 返回的完整 node（instanceId:nodeId，必填）。",
+          "type": "string",
+          "default": ""
+        },
+        "kind": {
+          "description": "查询领域（必填）：style、template 或 theme。",
+          "type": "string",
+          "default": ""
+        },
+        "filter": {
+          "description": "可选精确筛选（最长 256 字符）：style 按 Setter 属性名；Avalonia template 按已生成节点名称。",
+          "type": "string",
+          "default": ""
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_binding_errors",
+    "description": "用 WPF/Avalonia 进程内 Agent 采集或读取运行期间发生的绑定错误。action=query（默认）查询历史和通道状态。start 在应用运行时显式启用采集，stop 停采并保留该实例的历史。WPF 沿用应用的绑定 trace，并接收绑定声明启用的 Validation.Error。Avalonia 启用时需避免应用同时替换进程日志 sink，被替换后保持应用的设置。历史描述实际收录的事件，当前状态请用 ui_binding_inspect。旧 Agent 返回 Unsupported。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "操作：query（默认）、start、stop。启动或停止时只指定实例及调用超时。",
+          "type": "string",
+          "default": "query"
+        },
+        "instance": {
+          "description": "Agent InstanceId 或 PID（默认空）。不指定 node 时必填。",
+          "type": "string",
+          "default": ""
+        },
+        "node": {
+          "description": "可选，默认空。用 ui_find 返回的 instanceId:nodeId 过滤已有可靠关联的历史记录。",
+          "type": "string",
+          "default": ""
+        },
+        "targetType": {
+          "description": "可选，默认空。按记录中的目标控件类型精确匹配，忽略大小写。",
+          "type": "string",
+          "default": ""
+        },
+        "property": {
+          "description": "可选，默认空。按记录中的目标框架属性精确匹配，忽略大小写。",
+          "type": "string",
+          "default": ""
+        },
+        "sinceUtc": {
+          "description": "可选，默认空。记录最近发生时间下界，ISO 8601（包含 Z 或 ±hh:mm 时区）。",
+          "type": "string",
+          "default": ""
+        },
+        "after": {
+          "description": "同一 Agent 实例、同一筛选的下一游标；只返回之后新增或重复发生的记录，默认 0 读取现有历史。",
+          "type": "integer",
+          "default": 0
+        },
+        "limit": {
+          "description": "单页最多返回的历史条数，默认 25，范围 1–100。",
+          "type": "integer",
+          "default": 25
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1–300。",
+          "type": "integer",
+          "default": 5
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_binding_inspect",
+    "description": "由 WPF/Avalonia 进程内 Agent 检查一个控件属性的值来源、绑定配置与验证错误（默认只读框架快照）。node 必填（ui_find 返回的 instanceId:nodeId），property 必填（框架属性名，如 Text、IsChecked）。输出只包含同一快照的观察事实：值、绑定、验证与可选的独立探测；推理与根因判断由调用方完成。readSourceValue=true 会主动读取源对象属性，该读数是独立观测，不作为绑定引擎执行的证据。dataContextPath 默认空 = 不探测（只读框架快照）；提供时调用控件 DataContext 的公开 CLR getter/索引器，结果仅是对 DataContext 的独立读数，不能证明绑定路径或实际绑定源。读取在目标应用 UI 线程同步执行并真实调用业务 getter/索引器（可能产生业务副作用）；getter/索引器抛异常时只报失败段与异常类型、不回传异常消息。timeoutSeconds 到期或取消只放弃等待、不会中断已开始的读取，结果未知（OutcomeUnknown）时先查实际状态、不要直接重试。旧 Agent（无 binding-inspect 能力）返回 Unsupported，需升级进程内 Agent。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "ui_find 返回的 node=<instanceId>:<nodeId>（必填；默认空）。不能用 PID、快照 index 或上次实例的引用替换。",
+          "type": "string",
+          "default": ""
+        },
+        "property": {
+          "description": "要检查的框架属性名（必填；默认空），如 Text、IsChecked、SelectedValue。",
+          "type": "string",
+          "default": ""
+        },
+        "readSourceValue": {
+          "description": "是否主动读取绑定源对象的属性值（默认 false）。true 的读数是独立观测，不作为绑定引擎执行的证据。",
+          "type": "boolean",
+          "default": false
+        },
+        "dataContextPath": {
+          "description": "可选（默认空 = 不探测，只读框架快照）：从控件 DataContext 读取的公开 CLR 属性/索引器路径，如 Config.Name、Items[0]，最长 256 字符。提供时会调用业务对象的公开 getter/索引器，结果仅是对 DataContext 的独立读数，不能证明绑定路径或实际绑定源。",
+          "type": "string",
+          "default": ""
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        },
+        "instance": {
+          "description": "可选（默认空）；若提供，必须是与 node 前缀一致的完整 InstanceId，不能传 PID。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_binding_update",
+    "description": "对指定属性的绑定显式请求一次方向性更新，可能改动目标或源属性。node、property 必填，direction 必填且只接受 source（请求写回绑定源）或 target（请求刷新目标）。返回更新前后的可观察状态。框架更新抛错时报告异常类型和可安全读取的有界消息，不调用应用覆写的 Message。Dispatched 只表示框架更新调用已返回，不等于业务完成。使用 ui_get/ui_wait 核验目标，用 ui_binding_inspect 复核可读来源。无可用绑定表达式时拒绝执行。旧 Agent 返回 Unsupported。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "ui_find 返回的 node=<instanceId>:<nodeId>（必填；默认空）。不能用 PID、快照 index 或上次实例的引用替换。",
+          "type": "string",
+          "default": ""
+        },
+        "property": {
+          "description": "要更新的框架属性名（必填；默认空），如 Text、IsChecked、SelectedValue。",
+          "type": "string",
+          "default": ""
+        },
+        "direction": {
+          "description": "更新方向（必填；默认空）：source 或 target，其它值一律拒绝。",
+          "type": "string",
+          "default": ""
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        },
+        "instance": {
+          "description": "可选（默认空）；若提供，必须是与 node 前缀一致的完整 InstanceId，不能传 PID。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_command_execute",
+    "description": "消费 ui_command_inspect 准备的一次性票据执行命令；请求只包含票据与 instance，不接受其他参数。instance 必填：票据只归属其产出实例（完整 InstanceId 或 pid），票据前缀与 instance 指向的实例不一致时拒绝发送。票据约 1 分钟有效、同一张只消费一次——Stage=TicketUnavailable 只确认本次消费没有调用 Execute，不能判断此前请求（含 OutcomeUnknown）的结果，需独立核验；重新 ui_command_inspect 准备的新票据可能再次执行业务代码，业务不幂等，不要自动重签再执行。票据不写入宿主日志。结果含 Stage：ExecuteReturned=仅 ICommand.Execute 返回（不代表业务完成）、CanExecuteRejected=被 CanExecute 拒绝、CanExecuteUnsupported=查询不可用、CanExecuteThrew/ExecuteThrew=异常类型与有界消息（应用覆写的 Message getter 不调用，只报类型）、AssociationChanged/AssociationUnavailable/AssociationReadFailed/Detached/AttachmentChanged/TargetDetached/TargetAttachmentChanged/Expired*=本次未调用 Execute；Dispatched 不是业务完成，用 ui_get/ui_wait 核验业务完成；OutcomeUnknown 先独立核验业务状态，不要直接重试，也不要自动重新签发票据再执行（进入业务代码后的取消或超时只放弃等待，结果可能已生效）。Getter、CanExecute 与 Execute 的业务副作用无法隔离。旧 Agent 返回 Unsupported。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ticket": {
+          "description": "（必填；默认空）ui_command_inspect 准备执行返回的一次性票据（32hex:command:32hex）。同一张只消费一次，不写入日志。",
+          "type": "string",
+          "default": ""
+        },
+        "instance": {
+          "description": "票据产出实例（必填；默认空）：完整 InstanceId 或 pid，须与票据前缀一致。",
+          "type": "string",
+          "default": ""
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_command_inspect",
+    "description": "检查控件的 ICommand 命令槽或命令对象。默认只读取框架已确认的槽，CLR 命令属性可从对象元数据发现。node 与 reference 二选一（必填）。node 检查控件槽，可用 name 选定。reference 使用先前返回的命令对象引用。canExecute=true 显式调用 CanExecute，prepareExecution=true 准备一次性票据，默认均为 false。WPF 仅指定 name 仍只发现，开启主动查询或准备时可能调用该名称的自定义命令属性 getter，消费票据的关联重核会重复读取。Getter 与 CanExecute 可能产生业务副作用。CanExecute 抛错时报告异常类型与有界消息；应用覆写的 Message getter 不调用，只报类型。节点命令的主动检查要求控件及适用的路由目标有有效 UI 根。票据约 1 分钟有效，每实例 64 张，同一张只消费一次。parameterMode 默认 auto，使用有公开证据的控件槽当前参数；缺参数证据时需要显式指定 null、none、reference 或 string。reference 配 parameterReference，string 配 scalar（可为空）。路由目标不可证时返回 TargetUnsupported，该限制不提供用其他动作绕过的路径。CanExecute/Execute 实现的磁盘关联按 MVID 和定义 token 核对。原始选择器、scalar 和票据不写入宿主日志。旧 Agent 返回 Unsupported。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "二选一（默认空）：ui_find 返回的 node=<instanceId>:<nodeId>。不能用 PID、快照 index 或上次实例的引用替换。",
+          "type": "string",
+          "default": ""
+        },
+        "reference": {
+          "description": "二选一（默认空）：先前返回的命令对象引用。只归属产出它的实例；引用不带实例归属时需配合 instance。",
+          "type": "string",
+          "default": ""
+        },
+        "name": {
+          "description": "命令槽名（默认空；控件多槽且要求值/准备执行时必填），最长 256 字符。",
+          "type": "string",
+          "default": ""
+        },
+        "parameterMode": {
+          "description": "参数形式（默认 auto）：auto/control/null/none/reference/string。",
+          "type": "string",
+          "default": "auto"
+        },
+        "parameterReference": {
+          "description": "参数对象引用（仅 parameterMode=reference 时提供；默认空）。",
+          "type": "string",
+          "default": ""
+        },
+        "scalar": {
+          "description": "标量参数（仅 parameterMode=string 时提供；默认空，允许显式空字符串）。原始内容不进日志。",
+          "type": "string",
+          "default": ""
+        },
+        "canExecute": {
+          "description": "是否显式调用 CanExecute（默认 false）。CanExecute 与 WPF 主动读取按 name 选择的自定义 Getter 都可能产生业务副作用。",
+          "type": "boolean",
+          "default": false
+        },
+        "prepareExecution": {
+          "description": "是否准备一次性票据（默认 false）。WPF 按 name 准备时可能读取自定义命令属性 Getter，产生业务副作用。票据供 ui_command_execute 使用。",
+          "type": "boolean",
+          "default": false
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        },
+        "instance": {
+          "description": "可选（默认空）；对象引用不带实例归属时必填（InstanceId 或 pid），带归属时必须与归属一致。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_datacontext",
+    "description": "由 WPF/Avalonia 进程内 Agent 读取一个控件的 DataContext 证据（只读框架快照，不调用业务 getter、无业务副作用）。node 必填（ui_find 返回的 instanceId:nodeId）。输出均为观察事实：控件对象与当前 DataContext 对象（带可下钻的对象引用，交给 ui_object_read / ui_object_inspect 使用）、来源、值证据，以及父级控件的 DataContext 对比（SameReference / Different / BothNull / Unknown）与证据。对象引用只归属产出它的实例，跨实例使用无效。timeoutSeconds 到期或取消只放弃等待，结果未知（OutcomeUnknown）先查实际状态、不要直接重试。旧 Agent（无 data-context 能力）返回 Unsupported，需升级进程内 Agent。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "ui_find 返回的 node=<instanceId>:<nodeId>（必填；默认空）。不能用 PID、快照 index 或上次实例的引用替换。",
+          "type": "string",
+          "default": ""
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        },
+        "instance": {
+          "description": "可选（默认空）；若提供，必须是与 node 前缀一致的完整 InstanceId，不能传 PID。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_find",
+    "description": "由 WPF/Avalonia 进程内 Agent 查找 UI 控件清单（无视觉）。用 text/type/automationId 过滤；title、scope 与 allRoots=true 三选一。返回 index、node（实例与节点的组合引用）、Name、AutoId、patterns、Rect 及 frameId，禁用控件标 [禁用]。执行动作走 ui_action，读值走 ui_get。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "process": {
+          "description": "目标进程：pid 或进程名子串（默认空；未提供 instance 时必填）。",
+          "type": "string",
+          "default": ""
+        },
+        "title": {
+          "description": "窗口标题精确匹配；空 = 该进程首个顶层窗口。",
+          "type": "string",
+          "default": ""
+        },
+        "text": {
+          "description": "控件文本/名称（Name，子串忽略大小写，也匹配 AutomationId/Text）。",
+          "type": "string",
+          "default": ""
+        },
+        "type": {
+          "description": "控件类型（Button/Text/Edit/List/ListItem/CheckBox/ComboBox/Window 等；框架别名自动归一）。",
+          "type": "string",
+          "default": ""
+        },
+        "automationId": {
+          "description": "AutomationId 精确匹配（可为空）。",
+          "type": "string",
+          "default": ""
+        },
+        "limit": {
+          "description": "返回条数上限，默认 50，范围 1-500。",
+          "type": "integer",
+          "default": 50
+        },
+        "scope": {
+          "description": "限定子树根：以上一次 ui_find 的该 index 元素为根（默认 -1=不限）。大表/长列表建议先 scope。",
+          "type": "integer",
+          "default": -1
+        },
+        "depth": {
+          "description": "最大层数（相对窗口/scope 根；默认 0=不限）。",
+          "type": "integer",
+          "default": 0
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300；目标响应慢时可调大。",
+          "type": "integer",
+          "default": 5
+        },
+        "instance": {
+          "description": "已注入 Agent 的实例标识（InstanceId 或 pid）；多实例歧义时必填。",
+          "type": "string",
+          "default": ""
+        },
+        "tree": {
+          "description": "树类型（默认 visual）：visual / logical / semantic。semantic 过滤纯装饰模板元素，保留有业务意义的控件。",
+          "type": "string",
+          "default": "visual"
+        },
+        "allRoots": {
+          "description": "是否枚举全部窗口/Popup/独立可视根（默认 false=MainWindow；true 便于发现多窗口/Popup）。",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_get",
+    "description": "由 WPF/Avalonia 进程内 Agent 读取控件状态（只读）。what 必填：value/name/toggle/selected/expandstate/rangevalue/enabled/offscreen/rect/helptext/binding。定位用 ui_find 的 index 或 name/type。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "process": {
+          "description": "目标进程：pid 或进程名子串（默认空；未提供 instance 时必填）。",
+          "type": "string",
+          "default": ""
+        },
+        "what": {
+          "description": "要读取的状态（必填）：value/name/toggle/selected/expandstate/rangevalue/enabled/offscreen/rect/helptext/binding。",
+          "type": "string",
+          "default": ""
+        },
+        "index": {
+          "description": "上次 ui_find 返回序号（>=0 优先于 name/type 定位；默认 -1 用 name/type）。",
+          "type": "integer",
+          "default": -1
+        },
+        "name": {
+          "description": "控件名/文本（Name/AutomationId/Text 子串忽略大小写）。",
+          "type": "string",
+          "default": ""
+        },
+        "type": {
+          "description": "控件类型（Edit/CheckBox/List 等）。",
+          "type": "string",
+          "default": ""
+        },
+        "frameId": {
+          "description": "可交互性护栏（可省略；非 0 且非当前帧（旧画面）会拒绝并提示重新 ui_find/screenshot）。",
+          "type": "integer",
+          "default": 0
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        },
+        "instance": {
+          "description": "已注入 Agent 的实例标识（InstanceId 或 pid）；多实例歧义时必填。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_hit_test",
+    "description": "以 ui_find 返回的 node 为局部坐标锚点，查询 WPF/Avalonia 当前框架命中的元素及所属根。只读：不派发事件，不改变设备、捕获、焦点或前台。点位可能命中同一根中遮盖锚点的元素。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "ui_find 返回的 node=<instanceId>:<nodeId>（必填；默认空）。不能用 PID、快照 index 或上次实例的引用替换。",
+          "type": "string",
+          "default": ""
+        },
+        "x": {
+          "description": "锚点局部 X 坐标（默认 0）；单位由 space 指定，必须为有限数。",
+          "type": "number",
+          "default": 0
+        },
+        "y": {
+          "description": "锚点局部 Y 坐标（默认 0）；单位由 space 指定，必须为有限数。",
+          "type": "number",
+          "default": 0
+        },
+        "space": {
+          "description": "dip（默认）：锚点局部设备无关坐标；pixels：锚点原生元素图的局部设备像素。非 1 倍图先除额外缩放；不是桌面坐标。",
+          "type": "string",
+          "default": "dip"
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        },
+        "instance": {
+          "description": "可选（默认空）；若提供，必须是与 node 前缀一致的完整 InstanceId，不能传 PID。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_input",
+    "description": "由 WPF/Avalonia 进程内 Agent 写入控件属性（value），不模拟键盘。commit=true（默认）额外显式请求提交绑定，不靠失焦；commit=false 不主动提交，控件原有绑定仍可能随值更新。index 必须带 frameId。动作日志保留输入参数的有界预览，包括未执行的请求。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "process": {
+          "description": "目标进程：pid 或进程名子串（默认空；未提供 instance 时必填）。",
+          "type": "string",
+          "default": ""
+        },
+        "value": {
+          "description": "要写入的值；**空字符串表示清空输入框**（是否允许由控件/provider 决定）。",
+          "type": "string",
+          "default": ""
+        },
+        "index": {
+          "description": "上次 ui_find 返回序号（>=0 优先于 name/type 定位；默认 -1 用 name/type）。",
+          "type": "integer",
+          "default": -1
+        },
+        "name": {
+          "description": "控件名/文本（Name/AutomationId/Text 子串忽略大小写）。",
+          "type": "string",
+          "default": ""
+        },
+        "type": {
+          "description": "控件类型（Edit/ComboBox/Slider 等）。",
+          "type": "string",
+          "default": ""
+        },
+        "commit": {
+          "description": "写值后是否主动提交支持的绑定（默认 true）；不模拟失焦。",
+          "type": "boolean",
+          "default": true
+        },
+        "frameId": {
+          "description": "ui_find 帧号（默认 0）；使用 index 时必填，过期则拒绝。",
+          "type": "integer",
+          "default": 0
+        },
+        "timeoutSeconds": {
+          "description": "定位和写值共用的总预算秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        },
+        "instance": {
+          "description": "已注入 Agent 的实例标识（InstanceId 或 pid）；多实例歧义时必填。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_instances",
+    "description": "发现 WPF/Avalonia 运行时 Agent 实例（pid、进程名、框架版本、主窗口标题）。多实例时用 instance=pid 或 InstanceId 指定；发现不代表连接已验证。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "process": {
+          "description": "进程名/窗口标题过滤（子串忽略大小写）；空=全部。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_launch",
+    "description": "启动一个 WPF/Avalonia 应用并请求 Startup Hook 自动接入运行时 Agent（普通启动：不附加 CLR 调试器、不等待 Agent Ready、不自动 continue）。支持带引号的 apphost 路径与 `dotnet <dll>`，保留原参数/工作目录/环境变量，第三方 DOTNET_STARTUP_HOOKS 按原顺序保留。Hook 预检失败时应用仍会正常启动并返回诊断；启动后用 ui_instances 确认 Agent。需要同时调试 CLR 时改用 debug_launch(agent=true)。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "commandLine": {
+          "description": "目标可执行文件路径（可含参数；支持带引号路径与 dotnet <dll>），相对当前工作目录（必填）。",
+          "type": "string",
+          "default": ""
+        },
+        "workingDirectory": {
+          "description": "目标进程工作目录（默认空=目标 exe/dll 所在目录，与 debug_launch 一致）。",
+          "type": "string",
+          "default": ""
+        },
+        "environment": {
+          "description": "附加环境变量，KEY=VALUE 多行或分号分隔（默认空=继承 server 环境）。DOTNET_STARTUP_HOOKS 路径列表须单独一行，保留列表内分号。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_layout",
+    "description": "读取当前 WPF/Avalonia 控件布局。尺寸、布局槽、父级 Grid 和约束按实际观测结果提供，缺省字段表示不可观察或不适用。坐标单位 DIP，布局槽以父级为基准。不强制布局。使用 ui_find 返回的 node。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "ui_find 返回的完整 node（instanceId:nodeId，必填）。",
+          "type": "string",
+          "default": ""
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_object_inspect",
+    "description": "由进程内 Agent 检查一个运行时对象的成员结构（kind 默认 all，offset/limit 分页）。node 与 reference 二选一（必填）：node 检查控件对象（ui_find 返回的 instanceId:nodeId）；reference 使用先前 ui_datacontext / ui_object_inspect 返回的对象引用——引用只归属产出它的实例，跨实例无效。默认非求值：只读反射声明形状（类型、成员签名、能力位），不执行属性 getter、索引器、枚举器与 ToString。输出含按 MVID+token 的磁盘 PE 关联核验（Verified 才可作关联证据；Candidate 仅为未核验候选；动态模块或生成型不暗示源码行）。原始模块路径只用于核验、不进输出字段。timeoutSeconds 到期或取消只放弃等待（OutcomeUnknown 先查状态、不要直接重试）。旧 Agent 返回 Unsupported。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "二选一（默认空）：ui_find 返回的 node=<instanceId>:<nodeId>。不能用 PID、快照 index 或上次实例的引用替换。",
+          "type": "string",
+          "default": ""
+        },
+        "reference": {
+          "description": "二选一（默认空）：先前 ui_datacontext / ui_object_inspect 返回的对象引用。只归属产出它的实例；引用不带实例归属时需配合 instance。",
+          "type": "string",
+          "default": ""
+        },
+        "kind": {
+          "description": "要检查的类别（默认 all）：all/type/capabilities/field/property/method/event（含复数别名 fields/properties/methods/events）。",
+          "type": "string",
+          "default": "all"
+        },
+        "offset": {
+          "description": "分页起点（默认 0，不能为负）。",
+          "type": "integer",
+          "default": 0
+        },
+        "limit": {
+          "description": "单页条数（默认 25，范围 1-100）。",
+          "type": "integer",
+          "default": 25
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        },
+        "instance": {
+          "description": "可选（默认空）；对象引用不带实例归属时必填（InstanceId 或 pid），带归属时必须与归属一致。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_object_read",
+    "description": "按对象引用读取运行时对象的值。reference 必填，只归属产出它的实例。可选择 path 读取成员路径，或选择 field 显式读取实例字段。显式提供 offset 且省略 path 和 field 时直接分页读取引用指向的集合。getter、索引器或枚举器可能执行应用代码。offset 默认 -1（省略分页），limit 默认 25（1–100）。原始路径和值不写入宿主行动日志。timeoutSeconds 到期或取消只放弃等待（OutcomeUnknown 先查状态、不要直接重试）。旧 Agent 返回 Unsupported。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "reference": {
+          "description": "（必填；默认空）先前 ui_datacontext / ui_object_inspect 返回的对象引用。只归属产出它的实例；引用不带实例归属时需配合 instance。",
+          "type": "string",
+          "default": ""
+        },
+        "path": {
+          "description": "公开成员路径（默认空），如 Config.Name、Items[0]，最长 256 字符；与 field 互斥。",
+          "type": "string",
+          "default": ""
+        },
+        "field": {
+          "description": "显式实例字段名（默认空），最长 256 字符；与 path 互斥。",
+          "type": "string",
+          "default": ""
+        },
+        "offset": {
+          "description": "分页起点（默认 -1 = 不提供；提供时范围 0-1024）。",
+          "type": "integer",
+          "default": -1
+        },
+        "limit": {
+          "description": "单页条数（默认 25，范围 1-100）。",
+          "type": "integer",
+          "default": 25
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        },
+        "instance": {
+          "description": "可选（默认空）；对象引用不带实例归属时必填（InstanceId 或 pid），带归属时必须与归属一致。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_object_watch",
+    "description": "在一次可取消的 IPC 调用内有界观察对象变化。node 与 reference 二选一（必填）：控件节点使用 kind=datacontext。对象引用使用 kind=property（可按 CLR 属性名过滤）或 collection。durationMilliseconds 默认 2000（100–15000）。返回起止时间、停止原因、初值和现值证据、变化次数与最多 100 条样本，含通知线程与集合动作。退订状态单列（Removed=已释放、PendingDispatcher=等待 Dispatcher、CleanupFailed=退订未确认）。timeoutSeconds 默认 0（自动为观察时长向上取整后加 10 秒）。到期、取消、断线都会结束采集并尝试退订。旧 Agent 返回 Unsupported。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "二选一（默认空）：ui_find 返回的 node=<instanceId>:<nodeId>（此时 kind 必须为 datacontext）。不能用 PID、快照 index 替换。",
+          "type": "string",
+          "default": ""
+        },
+        "reference": {
+          "description": "二选一（默认空）：先前 ui_datacontext / ui_object_inspect 返回的对象引用（此时 kind 为 property 或 collection）。只归属产出它的实例。",
+          "type": "string",
+          "default": ""
+        },
+        "kind": {
+          "description": "观察类别（默认 property）：property/collection/datacontext；与 node/reference 的搭配见参数说明。",
+          "type": "string",
+          "default": "property"
+        },
+        "property": {
+          "description": "kind=property 时可用的 CLR 属性名过滤（默认空，接收全部通知）；原始内容不进日志。",
+          "type": "string",
+          "default": ""
+        },
+        "durationMilliseconds": {
+          "description": "观察时长毫秒（默认 2000，范围 100-15000）。",
+          "type": "integer",
+          "default": 2000
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 0（自动 = 观察时长向上取整 + 10 秒）；显式值至少为观察时长向上取整 +2、最大 300。",
+          "type": "integer",
+          "default": 0
+        },
+        "instance": {
+          "description": "可选（默认空）；对象引用不带实例归属时必填（InstanceId 或 pid），带归属时必须与归属一致。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_property_source",
+    "description": "读取 WPF 依赖属性或 Avalonia StyledProperty 的来源、优先级及可安全读取的有效值。缺省优先级表示未知，Default 表示观测到框架默认值。不会执行应用 Getter 或主动求值资源。绑定源另用 ui_binding_inspect 查看。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "ui_find 返回的完整 node（instanceId:nodeId，必填）。",
+          "type": "string",
+          "default": ""
+        },
+        "property": {
+          "description": "单个框架属性名（必填，最长 256 字符）。",
+          "type": "string",
+          "default": ""
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_property_watch",
+    "description": "在一次可取消的 IPC 调用内有界观察已附着节点上一个属性的变化。返回起止时间、停止原因、初值/现值、有效变化次数和最多 100 条样本。变化修改者缺少证据时为 Unknown。到期、取消、断线、脱树或 Agent 停止都会结束采集并尝试退订。同一 Dispatcher 最多四个观察名额，未确认退订的观察继续占用名额，直到退订或确认 Dispatcher 终止。Completed 表示采集结束，退订状态另列（Removed=已释放、PendingDispatcher=等待 Dispatcher、CleanupFailed=退订动作未确认成功）。旧 Agent 返回 Unsupported。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "ui_find 返回的 node=<instanceId>:<nodeId>（必填；默认空）。不能用 PID、快照 index 或上次实例的引用替换。",
+          "type": "string",
+          "default": ""
+        },
+        "property": {
+          "description": "要观察的框架属性名（必填；默认空），如 Text、IsChecked、SelectedValue。",
+          "type": "string",
+          "default": ""
+        },
+        "durationMilliseconds": {
+          "description": "观察时长（默认 2000），范围 100-15000 毫秒。",
+          "type": "integer",
+          "default": 2000
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 0（自动 = 观察时长向上取整 + 10 秒）。显式值最大 300 秒，至少为观察时长向上取整后再加 2 秒，预留退订与响应时间。",
+          "type": "integer",
+          "default": 0
+        },
+        "instance": {
+          "description": "可选（默认空）；若提供，必须是与 node 前缀一致的完整 InstanceId，不能传 PID。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_resource_declarations",
+    "description": "被动查找 WPF/Avalonia 目标上下文中一个字符串资源 Key 的声明。用 scan.isComplete 和 scan.gaps 区分完整无匹配和部分扫描。只报告声明作用域与字典关系，未求值或定位胜出项。Key 不回显。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "ui_find 返回的完整 node（instanceId:nodeId，必填）。",
+          "type": "string",
+          "default": ""
+        },
+        "key": {
+          "description": "资源字典中的精确字符串 Key（必填，区分大小写，最长 256 字符）。",
+          "type": "string",
+          "default": ""
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_runtime_logs",
+    "description": "用 WPF/Avalonia 进程内 Agent 采集或读取运行期间经框架公开日志通道送达的日志历史。action=query（默认）查询状态和有界历史，start 启用采集，stop 停采并保留历史。不是目标进程的全部日志：WPF 只观察宿主已启用的公开 PresentationTraceSources（Agent 不改开关、不 Refresh、不动其他监听器），Avalonia 只观察实际送达 Logger.Sink 的日志（不改应用 sink 的启用决定；应用未启用日志 sink 时不安装、无可观察内容；链路被替换后状态如实报告）。按 level（最低级别）/category/source/text/sinceUtc 过滤，after 游标增量读取；历史保留真实原始模板与类型化标量参数（实际 null、不可观察对象、截断分别表达），文本按原模板的格式说明渲染，不含任意对象值或 Getter 调用。旧 Agent 返回 Unsupported。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "操作：query（默认）、start、stop。启动或停止时只指定实例及调用超时。",
+          "type": "string",
+          "default": "query"
+        },
+        "instance": {
+          "description": "Agent InstanceId 或 PID（默认空）。必填。",
+          "type": "string",
+          "default": ""
+        },
+        "sinceUtc": {
+          "description": "可选，默认空。记录最近发生时间下界，ISO 8601（包含 Z 或 ±hh:mm 时区）。",
+          "type": "string",
+          "default": ""
+        },
+        "after": {
+          "description": "同一 Agent 实例、同一筛选的下一游标；只返回之后新增或重复发生的记录，默认 0 读取现有历史。",
+          "type": "integer",
+          "default": 0
+        },
+        "limit": {
+          "description": "单页最多返回的历史条数，默认 25，范围 1–100。",
+          "type": "integer",
+          "default": 25
+        },
+        "level": {
+          "description": "可选，默认空=全部。最低级别：Verbose/Debug/Information/Warning/Error/Fatal，只返回该级别及以上。",
+          "type": "string",
+          "default": ""
+        },
+        "category": {
+          "description": "可选，默认空。类别精确匹配（忽略大小写；WPF=TraceSource 名如 System.Windows.Data，Avalonia=LogArea 如 Binding）。",
+          "type": "string",
+          "default": ""
+        },
+        "source": {
+          "description": "可选，默认空。来源精确匹配（忽略大小写；Avalonia=日志对象类型名，WPF 记录通常无来源）。",
+          "type": "string",
+          "default": ""
+        },
+        "text": {
+          "description": "可选，默认空。文本包含匹配（忽略大小写）。",
+          "type": "string",
+          "default": ""
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1–300。",
+          "type": "integer",
+          "default": 5
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_wait",
+    "description": "通过 WPF/Avalonia 进程内 Agent 等待 UI 条件。宿主负责轮询，每次 IPC 在目标 UI 线程执行一次只读的短采样。condition=present（默认，等控件出现）/ absent（完整全根扫描零匹配才确认消失）/ equals（唯一匹配控件的 property 按原生 JSON 标量类型精确比较 value）/ changed（固定首次唯一匹配的节点 Id，跟踪同一节点与真实基线的差异，节点重建不冒用）。automationId/name/text/type 逐项精确匹配并按「与」组合；text 原样全等（保留首尾空白，空串拒绝）。property 支持 IsEnabled/IsVisible/IsChecked/Text/Value，按框架内置类型读取。截断、暂停和暂时不可读均可产生 Unknown。连接/握手失败按暂不可达继续轮询到截止；只有已证实的目标失效（发现记录与握手实例不一致）才判目标失效，进程存活不等于目标失效。结果区分满足、已知未满足、Unknown、取消、目标失效、进程退出和错误，并保留最后一次按时取得的样本与时间。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "process": {
+          "description": "目标进程的 pid 或进程名子串。未提供 instance 时必填。",
+          "type": "string",
+          "default": ""
+        },
+        "condition": {
+          "description": "等待条件（默认 present）：present / absent / equals / changed；与 property/value 的组合冲突会拒绝。",
+          "type": "string",
+          "default": "present"
+        },
+        "automationId": {
+          "description": "AutomationId 精确身份定位（全等，不忽略大小写）；与 name/text/type 按「与」组合，至少提供一个定位字段。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "name": {
+          "description": "精确匹配 AutomationName，缺失时按控件 Name 匹配。区分大小写。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "text": {
+          "description": "控件 Text 原样全等定位（保留首尾空白，不作子串匹配；空字符串拒绝）。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "type": {
+          "description": "控件类型过滤（UIA 风格名或 CLR 类型名，精确、忽略大小写）。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "property": {
+          "description": "equals/changed 必填的标量属性：IsEnabled / IsVisible / IsChecked / Text / Value（白名单，其它属性拒绝或返回不可读）。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "value": {
+          "description": "equals 的期望标量，按 property 传原生 JSON 值：IsEnabled/IsVisible 传 true 或 false；IsChecked 传 true/false/null（null=indeterminate）；Value 传数字；Text 传精确字符串（区分大小写）。changed 不传 value（基线自动取真实观测值）。",
+          "default": null
+        },
+        "timeoutSeconds": {
+          "description": "最长等待秒数，默认 30，范围 1-300；全部采样共享同一绝对截止时间，每次采样只用剩余预算。",
+          "type": "integer",
+          "default": 30
+        },
+        "instance": {
+          "description": "已注入 Agent 的实例标识（InstanceId 或 pid）；多实例歧义时必填。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "ui_wheel_event",
+    "description": "Avalonia 单次滚轮路由事件。先用 ui_hit_test 取命中节点，再将它作为 expectedHit。Agent 在同一次 UI 操作内复核实时命中，相同才派发 PointerWheelChanged，并返回实际节点。应用处理器可能有副作用。用 ui_get/ui_wait 核验滚动或其他业务效果；OutcomeUnknown 先查状态。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "ui_find 返回的 node=<instanceId>:<nodeId>（必填；默认空）。",
+          "type": "string",
+          "default": ""
+        },
+        "x": {
+          "description": "锚点局部 X 坐标（默认 0）；单位由 space 指定。",
+          "type": "number",
+          "default": 0
+        },
+        "y": {
+          "description": "锚点局部 Y 坐标（默认 0）；单位由 space 指定。",
+          "type": "number",
+          "default": 0
+        },
+        "deltaX": {
+          "description": "原生滚轮事件的水平 Delta（默认 0；范围 -100 到 100）。",
+          "type": "number",
+          "default": 0
+        },
+        "deltaY": {
+          "description": "原生滚轮事件的垂直 Delta（默认 0；负值通常为向下滚，正值通常为向上；范围 -100 到 100）。至少一个方向须非零。",
+          "type": "number",
+          "default": 0
+        },
+        "space": {
+          "description": "dip（默认）：锚点局部 DIP；pixels：锚点 1 倍原生元素图片的局部像素；不是桌面坐标。",
+          "type": "string",
+          "default": "dip"
+        },
+        "timeoutSeconds": {
+          "description": "单次调用超时秒数，默认 5，范围 1-300。",
+          "type": "integer",
+          "default": 5
+        },
+        "instance": {
+          "description": "可选（默认空）；若提供，必须是与 node 前缀一致的完整 InstanceId，不能传 PID。",
+          "type": "string",
+          "default": ""
+        },
+        "expectedHit": {
+          "description": "ui_hit_test 返回的实际命中 node（必填；默认空），必须与坐标锚点属于同一 Agent 实例。",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "outputSchema": null
+  }
+]

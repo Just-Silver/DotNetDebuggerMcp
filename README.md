@@ -1,6 +1,8 @@
 # DotNet Debugger MCP（DotNetDebuggerMcp）
 
-内置反编译引擎（[ICSharpCode.Decompiler](https://github.com/icsharpcode/ilspy)）与动态调试引擎（ClrDebug/ICorDebug）的 .NET MCP 服务器。在 [opencode](https://opencode.ai) 等 MCP 客户端中直接对 .NET 程序集（dll / exe）做反编译、类型探测、源码写盘与**动态调试**（启动/附加进程、断点、单步、读调用栈与变量、现场改值），以及**UI 自动化**（`ui_*` 操控桌面控件：语义 pattern 为主，写入默认失焦提交、真实点击前先激活窗口）与**窗口截图**（`screenshot`），开箱即用。
+内置反编译引擎（[ICSharpCode.Decompiler](https://github.com/icsharpcode/ilspy)）与动态调试引擎（ClrDebug/ICorDebug）的 .NET MCP 服务器。在 [opencode](https://opencode.ai) 等 MCP 客户端中直接对 .NET 程序集（dll / exe）做反编译、类型探测、源码写盘与**动态调试**（启动/附加进程、断点、单步、读调用栈与变量、现场改值），以及 **WPF/Avalonia 进程内 UI 调试**（`ui_*` 通过运行时 Agent 读写视觉/逻辑树、属性与绑定、DataContext 与运行时对象、`ICommand`、路由事件；不移动系统光标、不注入系统键鼠）与**原生窗口/元素截图**（`screenshot`）。UI 自动化与截图只走进程内 Agent，不提供外部 UIA 回退、物理输入或桌面/显示器/外部窗口截图。
+
+本页说明现有产品用法。维护者可从[项目文档](docs/README.md)进入开发路线与架构说明。
 
 ## 目录
 
@@ -18,7 +20,7 @@
 ## 环境要求
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download)
-- Windows（反编译/静态分析跨平台可用；`debug_*` 动态调试与 `ui_*` UI 自动化需 Windows——ui_* 以 UIA 语义 pattern 为主，`ui_input` 默认失焦提交、`ui_action clickPoint=true` 会先激活窗口再真实点击；只要求目标窗口在 UIA 树里可见；远程/服务会话可能读不到目标窗口）
+- Windows（反编译/静态分析跨平台可用；`debug_*` 动态调试与 UI 能力需 Windows）。目标接入方式见下节。远程/服务会话可能读不到目标窗口。
 
 ## 安装
 ### 安装
@@ -37,6 +39,67 @@ dotnet tool uninstall --global DotNetDebuggerMcp
 ```
 
 查看版本 / 帮助：`DotNetDebuggerMcp -v` / `DotNetDebuggerMcp -h`
+
+## 运行时 Agent（WPF / Avalonia，UI 与截图的唯一路径）
+
+> 本文描述当前源码中的工具面。已发布旧版的差异见 `CHANGELOG.md`。
+
+**启动时自动接入（优先）**：用 `ui_launch(commandLine=...)` 正常启动，或用 `debug_launch(commandLine=..., agent=true)` 随 CLR 调试启动。`commandLine` 支持带引号的 apphost 路径和 `dotnet MyApp.dll`，可同时提供参数、`workingDirectory` 和 `environment`。Hook 和 Agent 随宿主安装，无需修改目标项目、安装 NuGet 包或重编译。两个启动工具都不等待 Agent 就绪；CLR 调试仍需由调用方 `debug_continue`。普通的 `debug_launch` 默认不注入。
+
+目标使用现代 .NET 8 或更高版本；Avalonia 的兼容基线为 11.3.0 或 12.x，同一 Agent 不替换目标框架。禁用 Hook、.NET Framework 4.x、Native AOT 和已运行进程不使用自动接入。没有可确认的启动配置时，不冒险注入；未发现 Agent 不等同于确认未注入。
+
+目标已包含 SharpSight 依赖时，Hook 优先复用可确认兼容的目标程序集，并观察应用已发起的显式初始化，不替它重试。仅引用 Core 时，须与宿主随附 Core 来自同一构建产物才可搭配随附适配器；包版本号相同不等于产物相同。无法证明可安全复用时报告跳过，不替换依赖。已排队或有发现文件不等同于已验证 IPC 握手。
+
+已继承的第三方 `DOTNET_STARTUP_HOOKS` 路径顺序保持不变；通过 `environment` 显式指定它时，将完整的路径列表单独放在一行，避免与其他环境变量混用分号。
+
+**显式接入**：如需由应用主动控制 Agent 的初始化，可安装对应框架的包并调用扩展方法，沿用应用自身的框架版本：
+
+```bash
+dotnet add package SharpSight.Agent.Wpf        # WPF
+dotnet add package SharpSight.Agent.Avalonia   # 目标项目自行保留自己的 Avalonia 版本
+```
+
+```csharp
+// WPF：App.OnStartup
+protected override void OnStartup(StartupEventArgs e)
+{
+    base.OnStartup(e);
+    this.UseSharpSightAgent();
+}
+```
+
+```csharp
+// Avalonia：Program.BuildAvaloniaApp
+public static AppBuilder BuildAvaloniaApp()
+    => AppBuilder.Configure<App>()
+        .UsePlatformDetect()
+        .UseSharpSightAgent();
+```
+
+接入后，`ui_find/ui_action/ui_input/ui_get/ui_wait` 与 `screenshot` 全部走进程内 Agent：
+读框架视觉/逻辑树与数据绑定，执行 AutomationPeer、`ICommand` 或路由事件；`ui_input` 通过
+`BindingExpression.UpdateSource()` 提交绑定（不依赖失焦）；窗口/元素截图用框架原生离屏渲染
+（遮挡、非前台、最小化均可截到真实内容）。`ui_find` 的 `Rect` 为相对目标窗口的设备像素（DIP × 框架 DPI/RenderScaling），与原生截图像素坐标一致。多实例用 `ui_instances` 查看，并以 `instance=<InstanceId|pid>` 精确指定。
+已接入应用失败时**不会**回退到外部 UIA、物理输入或桌面截图；未接入 Agent 的进程不支持这些工具。`ui_instances` 只表示发现，不代表连接已验证；启动早期发现文件尚未落盘等「缺少证据」的情形不等同于未注入，可重试或按 `instance` 明确指定。
+
+动作统一返回 `结果: Completed/Dispatched/Rejected/Unsupported/Failed/OutcomeUnknown`；`Dispatched` 表示已派发、业务完成需再用 `ui_get/ui_wait` 验证。请求一旦开始发送，未收到可信最终响应即为 `OutcomeUnknown`（结果可能已生效，先查询实际状态、不要直接重试）；只有服务端确认未执行才返回 `NotExecuted/Expired/Canceled`。`focus`/`windowstate` 及其他可能改变真实前台/键盘焦点的操作默认拒绝（需 `allowForegroundChange=true`）；该授权不隔离业务代码副作用。`screenshot` 原生渲染失败直接返回能力限制，**不**降级桌面截图。
+
+`ui_action` 优先使用 `ui_find` 返回的 `node`。`invoke` 请求控件语义操作，`command` 通过 `CanExecute` 后执行命令，`raise-click` 只派发 Click 路由事件。`ExecuteReturned` 确认命令同步调用已返回。独立虚拟指针、键盘、右键、双击和拖动目前不支持。应用处理器可以产生副作用，请使用 `ui_get` 或 `ui_wait` 核验业务状态。
+
+查点位使用 `ui_hit_test(node=…, x=…, y=…)`：`node` 是 `ui_find` 返回的实例和节点组合引用。点位以节点左上角为原点，默认用局部 DIP；`space=pixels` 对应原生元素 PNG 的局部像素，不是桌面坐标。结果返回当前视觉根和真实命中，可能命中同一根中遮盖锚点的控件；不移动指针、不派发输入，也不复用其他实例的同号节点。
+
+调试绑定时，将 `ui_find` 返回的完整 `node` 和精确的 `property` 交给 `ui_binding_inspect`。结果包含有效值、框架原生的属性来源、绑定信息和验证错误。WPF 能报告简单绑定当前解析的源对象与成员。Avalonia 报告表达式公开描述、DataContext 与控件验证状态，框架未公开的实际源、Path 或模式显示 `Unknown`。可显式提供 `dataContextPath` 读取当前 DataContext 的候选成员，例如 `Users[0].Name`。这会执行应用的公共 getter 或索引器，结果作为独立证据展示。
+
+使用同一个节点引用调用 `ui_layout` 查看当前布局，调用 `ui_property_source` 查看属性优先级和可安全读取的值。`ui_appearance` 读取样式、当前模板和已生成节点或主题状态。`ui_resource_declarations` 按精确字符串 Key 列出资源声明和字典作用域。样式、模板和资源结果提供 `scan.isComplete` 与 `scan.gaps`，说明空结果的实际覆盖范围。 [UI 深度诊断](docs/runtime-ui-diagnostics.md)
+
+`ui_binding_update` 接受明确的 `direction=source|target`。`Dispatched` 表示框架更新调用已返回，可通过实际源值、目标值和验证状态判断业务结果。`ui_property_watch` 在有界时间内观察指定属性，可从另一次请求驱动变化。结果包含初值、末值、变化次数和时间戳，缺少修改者证据时显示 `Unknown`。`PendingDispatcher` 表示采集已经结束，退订仍待 UI 线程处理。待确认的退订继续占用同一 Dispatcher 的观察名额。
+
+`ui_binding_errors` 用 `action=start` 启用持续采集，默认查询当前实例保留的历史，`action=stop` 停止采集并保留记录。可按节点、目标类型、属性与时间筛选，同一实例继续用结果里的下一游标查询。WPF 使用应用现有绑定 trace，并采集绑定声明启用的验证事件。Avalonia 启用时需避免应用同时替换日志 sink。历史错误发生后的绑定状态可用 `ui_binding_inspect` 查证。 [采集覆盖与生命周期](docs/runtime-binding-diagnostics.md)
+
+`ui_datacontext` 按 `node` 读取控件与父级 DataContext 证据并返回对象引用。`ui_object_inspect` 按节点或引用检查声明元数据。`ui_object_read` 用引用显式读取成员，或提供 `offset` 直接分页读取根集合。`ui_object_watch` 观察 DataContext、CLR 属性或集合通知。引用只归属产出它的实例。`ui_command_inspect` 默认检查命令槽，`canExecute=true` 才调用 `CanExecute`，`prepareExecution=true` 可准备一次性票据（约 1 分钟有效，每实例 64 张，同一张只消费一次）。WPF 仅传 `name` 仍只发现。按 `name` 主动查询、准备或消费重核时可能读取自定义命令 Getter，Getter 和 `CanExecute` 都可能产生业务副作用。节点命令主动检查和执行要求控件及适用的路由目标仍在有效 UI 根，`ui_action command` 在 `CanExecute` 前后也进行校验。路由目标不可证时返回 `TargetUnsupported`。`ui_command_execute` 消费票据时须指定同一个实例。`TicketUnavailable` 只确认本次没有调用 `Execute`，此前请求的结果仍须独立核验，新票据没有业务幂等性。行动日志省略票据、原始对象选择器和读数。`ExecuteReturned` 仅确认 `Execute` 返回，业务结果可用 `ui_get`、`ui_wait` 或对象读取核验。`OutcomeUnknown` 时先独立核验业务状态，禁止自动重新签发票据再执行。详见[运行时对象诊断](docs/runtime-object-diagnostics.md)。
+
+已知边界：`windowstate=normal` 在 Avalonia 可能激活窗口；`HwndHost/NativeControlHost` 等原生子表面
+可能截为空白；目标被 CLR 调试器暂停时 Agent 不响应，UI 工具会直接返回「请先 debug_continue」。
 
 ## 接入 opencode
 
@@ -76,32 +139,13 @@ v1 中服务器名称直接放在 `mcp` 下（v2 仍兼容此写法）：
 
 重启 opencode 后工具以 `dotnetdebugger_*` 前缀暴露（v2 中工具名为 `<服务器名>_<工具名>`）。`assembly` / `outputDir` 的相对路径以 opencode 会话的工作目录解析。
 
-## 能力开关
-
-默认**全部能力族启用**。命令行参数 `--features=<逗号分隔>`（或环境变量 `DOTNETDEBUGGERMCP_FEATURES`，命令行优先）是**白名单**——**只启用列出的族，未列出的族关闭**。取值 `decompile` / `debug` / `ui` / `screenshot`：
-
-```jsonc
-// 只启用反编译 + 调试；UI 自动化和截图不注册（未列出 = 关闭）
-"command": ["DotNetDebuggerMcp", "--features=decompile,debug"]
-```
-
-- **反编译恒启用、无法关闭**：它是本服务器的基础能力，且必须有工具可暴露。传 `--features=`（空串）等于只启用反编译。
-- **未列出的族**：其工具**不进 MCP 工具目录**（`tools/list` 里看不到），握手简介里也**完全不提**。
-- **只作用于 MCP 面**：CLI 执行路径（`-a` 反编译、`-l` 列类型、`-dbg` 一次性调试、`-c` 检查更新）**不受开关影响**。
-- 未知取值会给出中文错误并以非零码退出。
-
-| 开关 | 覆盖能力 |
-| ---- | -------- |
-| `decompile` | 反编译 + 元数据/静态分析工具（**恒启用，无法关闭**） |
-| `debug` | `debug_*` 动态调试全族 |
-| `ui` | `ui_find` / `ui_action` / `ui_input` / `ui_get` / `ui_wait` |
-| `screenshot` | `screenshot`（含 `mode=list-displays` / `mode=list-windows` 只读清单） |
-
 ## 核心约定
 
-- **输出带头部信息块**：`程序集 / 目标 / 总行数 / 当前输出 / 剩余` + `---` 分隔线，命中缓存时追加 `缓存: 命中`。
+- **连接**。MCP 通过 stdio 提供全部工具。OpenCode 默认可通过 Code Mode 搜索和调用工具。UI 和截图的实际可用性由目标框架、Agent 接入状态和具体操作授权决定。
+- **调试数据**。调试工具返回应用的可观察原值（不做通用自动脱敏），可能包含敏感信息；AI 客户端可能将结果发送给远程模型。
+- **静态分析输出**：`程序集 / 目标 / 总行数 / 当前输出 / 剩余` + `---` 分隔线，命中缓存时追加 `缓存: 命中`。
 - **行号与分页**：结果按 `行号<TAB>内容` 输出，默认返回前约 8 KB，可用 `lines="start-end"`（如 `200-400`）按行号分页，单次最多约 32 KB。
-- **缓存**：除写盘工具外全部结果按 `程序集 + 参数` 共享缓存（64 MB LRU，固定 30 分钟滑动过期 + 5 分钟定时清理，程序集更新自动失效），超时/失败不入缓存。
+- **静态分析缓存**：反编译和元数据查询按 `程序集 + 参数` 共享缓存（64 MB LRU，固定 30 分钟滑动过期 + 5 分钟定时清理，程序集更新自动失效），超时/失败不入缓存。
 - **类型名格式**：与 `dotnetdebugger_list_types` 输出一致（`命名空间.类型`，嵌套用 `+`，泛型带 arity 如 ``GenericBox`1``），行首类别前缀（如 `class Foo.Bar`）可直接复用。
 - **Token 闭环**：`dotnetdebugger_signature` 每行行尾附成员 token（`0x06…`），`#MEMBER` 分隔行含 `token`，均可直接用于 `dotnetdebugger_decompile_member` / `dotnetdebugger_decompile_il` / `dotnetdebugger_call_edges` / `dotnetdebugger_call_sequence` / `dotnetdebugger_field_access` 精确定位。
 
@@ -147,36 +191,68 @@ v1 中服务器名称直接放在 `mcp` 下（v2 仍兼容此写法）：
 | `dotnetdebugger_debug_breakpoint` | 断点管理（`action=set`(默认)/`list`/`remove`/`clear`），四种定位：模块+方法 token+IL offset（未加载模块登记待绑定）、`typeName`+`memberName`、`typeName`+`line`、`sourcePath`+`line`（PDB 源码行）；可选 `hitCount` 与 `mode`（stop/trace）、`condition`；`remove` 用 `id`（取 `list` 输出的 `id=N`） |
 | `dotnetdebugger_debug_continue` / `dotnetdebugger_debug_step` / `dotnetdebugger_debug_wait` | 继续执行 / 单步（`kind=into/over/out`，进程需停在断点）/ 查看或等待停点（`waitSeconds=0`(默认)立即返回会话状态，>0 等待命中，直接返回停点现场） |
 | `dotnetdebugger_debug_run_to` | 运行到目标位置后停下（对标 VS 运行到光标处 / Run to Cursor）：在目标处设一次性临时断点并继续运行，命中即停、**临时断点自动移除**。目标定位同 `debug_breakpoint` 的 `typeName`+`line`（decompile 输出行号）或 `typeName`+`memberName`（方法名子串，命中唯一方法）。超时 / 命中其它断点 / 进程退出均返回对应提示且临时断点一并自动清理。单步后立即调用亦可靠（自动跳过 continue 前旧快照与残留单步停点）。边界：只对「目标会被进程自然执行到」有效——停住不自己走的路径请改用普通断点 + `debug_continue` |
-| `dotnetdebugger_debug_timeline` | 查看当前会话的日志+事件+agent 动作统一时间线（按时间对齐复盘：先 A 日志→命中 B 断点→agent 改值→再 C 异常）。三源：目标进程输出（`log`，仅 launch 会话有）、调试事件（`bp`/`step`/`exc`/`skip`/`trc`/`state`/`engine`）、agent 动作（`act`）。`lines` 取最近 N 条（默认 100），`contains` 子串过滤（忽略大小写），`kind` 按源筛选；头部报告三源总量与显示行数、时间范围 |
+| `dotnetdebugger_debug_timeline` | 查看当前会话的日志+事件+agent 动作统一时间线（按时间对齐复盘：先 A 日志→命中 B 断点→agent 改值→再 C 异常）。三源：目标进程输出（`log`，仅 launch 会话有）、调试事件（`bp`/`step`/`exc`/`skip`/`obs`/`trc`/`state`/`engine`）、agent 动作（`act`）。`obs` 是显式启用的非暂停 CLR 异常阶段观察。`lines` 取最近 N 条（默认 100），`contains` 子串过滤（忽略大小写），`kind` 按源筛选；头部报告保留数量、事件历史淘汰数与显示行数、时间范围 |
 | `dotnetdebugger_debug_output` | 查看被调试进程的控制台输出（stdout/stderr，旧→新；仅 launch 会话捕获，运行中可随时拉取） |
 | `dotnetdebugger_debug_frame` / `dotnetdebugger_debug_threads` | 一次读停点现场（调用栈 + 当前帧变量，`names` 按名白名单）/ 列托管线程 |
 | `dotnetdebugger_debug_modules` | 列出当前调试会话已加载的模块（短名 + 磁盘路径）——确认目标程序集是否已加载，行/成员/源码行断点定位排障 |
 | `dotnetdebugger_debug_evaluate` | 求值表达式读当前值（纯读、无副作用，进程停时）：成员访问 `a.b.c`、数组/字符串**任意下标** `a[i]`（引擎按路径直读，不受变量树一级 32 子项截断限制）、一元 `!`、单次比较（`== != < <= > >=`）、字面量 int/string/true/false/null。属性不可直接读——按 `X→_x→_X→<X>k__BackingField` 字段约定降级，未命中报错附可用字段清单；未知根名报错附可用变量清单；异常停点伪根 `$exception` 可直接求值（如 `$exception._message`、`$exception.InnerException`）。不支持算术/方法调用/赋值/链式比较/括号 |
 | `dotnetdebugger_debug_object` | **对象结构受控递归下钻（D1）**：把已定位的对象/数组按 `depth` 层展开 children（默认 2，上限 6），每层字段/元素上限 `limit`（默认 32，范围 1-128），同路径环输出 `<cyclic>` 占位不再下钻——探索「对象里有什么」逐级展开，不盲猜路径。`path` 同 `debug_evaluate`（根=栈顶帧局部/参数名 + 字段/下标，支持 `$exception` 伪根如 `$exception.InnerException`）；标量/字符串/null 终值返回中文「不是对象/数组」提示。**与 `debug_evaluate` 分工：它取标量值，本工具看结构** |
-| `dotnetdebugger_debug_set` | **停点现场改写（W1）**：把局部变量/参数/对象字段/数组元素改成给定值，返回「原值 → 新值」回显（防误判改写是否触及原因）。`path` 同 `debug_evaluate`（根=局部/参数名 + 字段/下标）；`value` 支持 `null`（引用置空）/ `true`/`false` / 数字（**无符号 `0x` 十六进制**，或**带符号十进制**整数/小数/科学计数，可带 `m/f/d` 后缀；小数/后缀按目标类型转换——浮点目标接受，整型拒小数/后缀，**decimal 目标 v1 不支持**（如 `order.Total`，中文降级提示）；**枚举仅底层 GenericValue 形态可写整数值，enum 对象字段 v1 降级**（如 `h.Kind`，中文降级提示））/ 同帧另一条对象路径（引用重定向如 `cfg.Backup`）。不支持改 readonly/const/静态字段、构造新对象、字符串内容（双引号/单引号文本不在文法内，char 用整数码点写）。改写敏感路径（如 `b.Password`）时「原值 → 新值」回显同样过 DB1 脱敏（原/新值替换为占位符）。**风险：写目标进程内存可能使其崩溃——只改确认的变量；目标引用当前为 null 时的重定向不做类型校验（无 deref 对象可比），需自行保证同型；改完 `debug_continue` 观察行为** |
-| `dotnetdebugger_debug_exceptions` | 异常断点（`action=set`(默认)/`clear`）：按异常类型全名或短名过滤，不匹配的跳过并在 debug_wait 提示 |
+| `dotnetdebugger_debug_set` | **停点现场改写（W1）**：把局部变量/参数/对象字段/数组元素改成给定值，返回「原值 → 新值」回显（防误判改写是否触及原因）。`path` 同 `debug_evaluate`（根=局部/参数名 + 字段/下标）；`value` 支持 `null`（引用置空）/ `true`/`false` / 数字（**无符号 `0x` 十六进制**，或**带符号十进制**整数/小数/科学计数，可带 `m/f/d` 后缀；小数/后缀按目标类型转换——浮点目标接受，整型拒小数/后缀，**decimal 目标 v1 不支持**（如 `order.Total`，中文降级提示）；**枚举仅底层 GenericValue 形态可写整数值，enum 对象字段 v1 降级**（如 `h.Kind`，中文降级提示））/ 同帧另一条对象路径（引用重定向如 `cfg.Backup`）。不支持改 readonly/const/静态字段、构造新对象、字符串内容（双引号/单引号文本不在文法内，char 用整数码点写）。**风险：写目标进程内存可能使其崩溃——只改确认的变量；目标引用当前为 null 时的重定向不做类型校验（无 deref 对象可比），需自行保证同型；改完 `debug_continue` 观察行为** |
+| `dotnetdebugger_debug_exceptions` | 异常控制与观察（`action=set`/`clear` 设置 first-chance 停点过滤；`observe`/`unobserve` 显式开关不暂停的有界阶段观察；`status` 分开报告当前配置与事件历史）。观察到 500 条自动停止；历史有淘汰时会提示不完整 |
 | `dotnetdebugger_debug_session` | 会话收尾（`action` 必填）：`disconnect`=断开调试、目标继续运行 / `terminate`=强制结束目标 / `reset`=强制释放会话但不杀目标（disconnect 失败或状态不一致时收口） |
 
 > 全部工具内置引擎，无需额外安装。除写盘外均支持 `lines` 分页；反编译类额外支持 `timeoutSeconds`（默认 30s）。
-> 动态调试用法：`debug_launch`/`debug_attach` 建会话 → 断点四种下法：`debug_breakpoint`+token（`signature`/`decompile_member` 行尾取）、`typeName`+`memberName`（想断某类型里名字带 X 的方法，直接说方法名）、`typeName`+`line`（decompile 输出行号，看到哪行断哪行）、`sourcePath`+`line`（堆栈里的源文件行号，断案发现场）→ `debug_continue` 运行 → `debug_wait` 等停点（直接返回停点现场，免轮询，默认附目标最近控制台输出）；停后 `debug_frame` 观察（帧变量多/只想看某几个时 `debug_frame names="i,order"` 按名白名单读取——逗号分隔、忽略大小写、空=全量；命中对象照常逐字段脱敏，未知名会列出当前帧可用名）、`debug_evaluate` 求值深层表达式（`order.Customer.Name`、`list._items[50]`、`i == retryCount`，纯读无副作用）、**想知道对象里有什么再逐级下钻用 `debug_object`**（`debug_object "order.Customer" depth=3`——把对象/数组按 depth 层展开 children 树，同路径环自动标 `<cyclic>`、`limit` 控每层宽度；与 `debug_evaluate` 分工：它取标量值，本工具看结构）、**「改值验证假设再继续」用 `debug_set`**（把现场变量改成新值，返回 原值→新值 回显，改完 `debug_continue` 观察行为是否变化——二分定位因果实验；注意写进程内存有崩目标风险，只改确认的变量）、`debug_step` 单步、`debug_session`(`action=disconnect`) 断开（目标继续运行——调试/验证结束要结束目标进程用 `debug_session(action=terminate)`）。**想「让进程直接跑到某处再停下看现场」用 `debug_run_to`**（目标定位同 `typeName`+`line` / `typeName`+`memberName`，命中自动移除临时断点——对标 VS 运行到光标处）。目标进程的控制台输出（stdout/stderr）随 launch 自动捕获，`debug_output` 随时拉取（attach 附加的会话不捕获）。**复盘整段调试经过（目标日志 ↔ 断点/异常/trace 事件 ↔ agent 动作按时间对齐）用 `debug_timeline`**。 控制工具异步返回；等停点用 `debug_wait`（超时返回当前状态，不报错），停点快照也可随时经 `debug_wait` 查询。**读值输出对疑似凭据自动脱敏**：`debug_frame`/`debug_evaluate`/trace 轨迹的变量值若按变量名（api key/password/token/credential/auth/连接串等，归一化 exact-match）或按值内容形态（JWT/PEM/Bearer/`Key=…` 等）判定像凭据，输出替换为 `[已脱敏:疑似凭据]` 占位符并附提示——请用该出口提供的类型/长度/null 等非敏感信息判断，勿读原始值；null/平凡值不动（「token 是 null」照常可调），子串不误伤（`tokenCount` 等照常可读）。**目标自起子进程（Web/服务类目标把业务代码跑在子进程，如 dotnet run 起的 app 再 spawn worker/testhost）时**：`debug_processes` 会把当前会话目标的 .NET 子孙进程链标注出来（行尾「← 会话目标(X) 的子进程/第N代孙进程（父 Y）」+ 尾部切换引导）——单活动会话下需先停当前会话（`debug_session`(`action=disconnect`)/停断点）再 `debug_attach <childPid>` 单独调试子进程；子进程自己的控制台输出不在 launch 的 `debug_output` 捕获范围。
+用 `debug_launch` 或 `debug_attach` 建立调试会话，再用 `debug_breakpoint` 设置断点。位置可以来自元数据 token、类型与成员名、反编译行号或 PDB 源文件行号。`debug_continue` 恢复执行，`debug_wait` 等待停点或读取当前状态，`debug_frame` 读取栈和变量。用 `debug_evaluate` 读取标量、`debug_object` 展开对象或数组、`debug_step` 单步。`debug_run_to` 设置一次性临时断点并等待真正命中。
 
-### 窗口/屏幕截图（`screenshot`——独立于调试会话，**仅支持 Windows**）
+`debug_launch` 启动的目标支持 `debug_output` 捕获的 stdout/stderr。`debug_timeline` 对齐日志、断点与异常。`debug_processes` 可定位目标的 .NET 子孙进程，断开当前会话后可单独附加。`debug_session(action=disconnect)` 断开调试，目标继续运行。结束目标可显式调用 `debug_session(action=terminate)`。
 
-| 工具 | 用途 |
-| ---- | ---- |
-| `dotnetdebugger_screenshot` | 截取窗口/屏幕画面返回图片（**固定 PNG**，供多态模型观察 UI 状态做自动化冒烟）。**独立工具，不要求调试会话**。`mode` 默认 `auto`（按参数推断：`element`→元素、`hwnd`/`windowTitle`/`processId`→窗口、`region`→区域、`display`→显示器，皆无则全屏），可显式 `screen`/`display`/`window`/`foreground`/`region`/`element`。寻址：`display=1/2…`（1 基）或 `primary`/`left`/`right` 副屏；`window` 用 `processId`（优先）/`windowTitle` 子串（`@active`=前台）/`hwnd`（十进制字符串，避开 64 位精度）——**`processId` 命中多窗口时按「非工具窗 → 有标题 → 面积最大」择优**（头部 `选择:` 行给出所选 hwnd；要截别的窗口请改用 `hwnd`）；`clientArea=true` 只截客户区；`region="x,y,w,h"` 坐标以 `mode=screen` 返回图像的像素为准（原点左上；图像 1:1，故等于虚拟屏物理像素−头部原点）；`element="N"`（与无过滤 `ui_find` 的 index 同源）或控件名子串截单个 UIA 元素（先取元素所属顶层窗口帧再裁剪，遮挡安全；**元素无独立窗口句柄时（XAML/UWP/Web 控件）自动按所属顶层窗口帧裁剪**）。抓取链 **WGC 优先**（被遮挡/后台窗口照截，无需置顶、无需抢前台）→ `PrintWindow`（依赖目标窗口响应 `WM_PRINT`，Chromium 系/游戏等可能画黑或不全）→ `BitBlt` 兜底（遮挡敏感）。`clientArea=true` 走屏幕 BitBlt、**不保证遮挡场景**（需遮挡安全请用默认整窗）。**输出恒为 PNG**（无格式/质量参数）；**不做任何缩放**——图像恒为抓取区域原生像素 1:1（尺寸处理交模型侧）；`includeCursor=true` 叠加光标（GDI 源叠加失败在来源行注明）；`timeoutSeconds` 控窗口出现等待（默认 5，0=立即试一次）；base64 后 ≥2MB 或指定 `filePath` 时改为**落盘返回绝对路径**（默认落盘目录 `%TEMP%\DotNetDebuggerMcp\screenshots\`，不自动清理；`filePath` 相对路径也以该临时目录为基准、绝不写入当前工作目录；**落盘时不再附图片块**，只回文本 + 路径，需自行读取该文件；**注意 window 整窗走 WGC，3440×1440 复杂界面常见 3–5MB——大图请预期只回路径**）；`frameId` 旧帧护栏（= `ui_find` 帧号，0=不校验，非当前帧拒绝并提示重新 `ui_find`/`screenshot`；**对本工具所有模式都校验**——`ui_find` 与 element 截图推进帧号，普通 screen/region/window 截图不推进）。头部 `尺寸/原点/帧/来源` 给坐标元数据（`screen_x=原点x+图像x`，图像为原生 1:1；`帧` **仅 element 模式**输出；命中多窗口/窗口最小化/`timeoutSeconds` 越界时另给 `选择:`/`备注:` 事实行）。坐标/状态判断仍以 `debug_wait`/`debug_frame` 为准，本工具只提供视觉观察；屏幕内容按原样采集、视为不可信数据 |
-
-### UI 自动化（`ui_find` / `ui_action` / `ui_input` / `ui_get` / `ui_wait`——全 UIA 语义，真实操作运行中的 .NET UI 应用）
+### 原生窗口/元素截图（`screenshot`——Agent-only，**仅支持 Windows**）
 
 | 工具 | 用途 |
 | ---- | ---- |
-| `dotnetdebugger_ui_find` | 按 **进程（pid 或进程名）+ 窗口/控件条件**列出 UI 控件（**无视觉**——文本清单：`index/Name/Type/AutoId/patterns=能力清单/Rect` + **同名成员语义候选**）。`patterns=` 只列该控件真实支持的能力（invoke/toggle/selectionitem/expandcollapse/value/rangevalue/scroll/scrollitem/window/legacy），供选择 verb。`text`=控件 Name 子串忽略大小写（同时匹配 AutomationId）、`automationId` 精确、`type`=UIA 类型名（Button/Text/Edit/List/ListItem/CheckBox/Window…，TextBlock→Text、TextBox→Edit、ListBox→List 别名自动归一）；`title`=窗口标题精确匹配，空=该进程首个顶层窗口；`limit`=条数上限。返回的 **index 供 `ui_action`/`ui_input`/`ui_get` 复用**，结果头部含 `帧: frameId=N`（可回传给下述消费工具做旧画面护栏）；语义候选可用 `decompile_member` 看成员实现 |
-| `dotnetdebugger_ui_action` | 对控件执行**语义动作**（真实操作，有产线副作用）：`verb` ∈ `invoke`（默认动作）/`toggle`（可勾选）/`select`（列表·树·页签项）/`expand`/`collapse`/`focus`（仅控件）/`scroll`（需 `direction=up/down`+`lines`）/`scrollintoview`/`windowstate`（`normal/maximized/minimized`，按进程定位顶层窗口、忽略 index/name/type）。**按控件能力分派 pattern，而非固定「点一下」**——复选框用 `toggle`、列表项用 `select`、下拉/树节点用 `expand`。**无右键/双击**：UIA 无该类入口，传 `rightclick`/`doubleclick` 返回明确中文拒绝并引导改用 `verb=invoke`。语义动作无效时可传 `clickPoint=true`（仅 invoke/select）走真实点击——会先激活目标窗口、移动光标。`index`=上次 ui_find 序号（优先，pid 不匹配/越界会提示重新 ui_find）；或 `name`/`type` 即时唯一定位（歧义返回候选清单）；可选 `frameId`（=ui_find 头部帧号，非当前帧则拒绝并提示重新 ui_find/screenshot）。返回注明实际命中的 pattern（如「已 select（SelectionItemPattern）」），操作写入 AgentActionLog |
-| `dotnetdebugger_ui_input` | 对控件**写值**（真实操作，有产线副作用）：按 `ValuePattern` → `RangeValuePattern` → `LegacyIAccessiblePattern` 分派（文本框写文本、滑块/数值框写数字）；只读控件或无写值能力返回中文提示。默认 `commit=true`：写完把焦点移出控件（WPF 等失焦才提交的绑定据此收到新值，会激活目标窗口）；只想改控件文本传 `commit=false`。定位同 `ui_action`（含可选 `frameId` 旧帧护栏）。操作写入 AgentActionLog |
-| `dotnetdebugger_ui_get` | **读取控件状态（只读、无副作用）**：`what` ∈ `value`（优先 ValuePattern，无则 LegacyIAccessible）/`name`/`toggle`/`selected`/`expandstate`/`rangevalue`/`enabled`/`offscreen`/`rect`/`helptext`；无对应 pattern 返回中文提示。定位同 `ui_action`（含可选 `frameId` 旧帧护栏）。读出的值展示前按控件 Name/AutoId 走 DB1 敏感脱敏（命中凭据规则替换为 `[已脱敏:疑似凭据]`） |
-| `dotnetdebugger_ui_wait` | **事件化**等待 UI 状态变化/控件出现（只读、无副作用）：对目标窗口订阅结构/属性变化事件，命中即返回；无事件时每 200ms 轮询兜底。`text`=期望出现的控件文本（Name 子串忽略大小写）；或 `textChangedFrom`+`textChangedTo` **成对**等控件文本从 X 变 Y（动作后的状态确认，如 手动→自动）。`timeoutSeconds` 默认 30（1-300）；**超时返回当前状态提示、不报错** |
+| `dotnetdebugger_screenshot` | 由已接入 Agent 的 WPF/Avalonia 进程做框架原生离屏渲染，截取窗口或元素（被遮挡、非前台、最小化时仍可截到真实内容；`HwndHost`/`NativeControlHost` 等原生子表面可能空白，结果返回明确限制）。**Agent-only、不要求调试会话**。`mode=window`/`element`（`auto` 按参数推断），用 `instance`（InstanceId 或 pid）或 `processId` 选目标；`element` 用 `ui_find` 的 index（带 `frameId`）或控件名/AutomationId。**输出恒为 PNG、原生 1:1、不做任何缩放**；base64 后 ≥2MB 或指定 `filePath` 时改为**落盘返回绝对路径**（默认 `%TEMP%\DotNetDebuggerMcp\screenshots\`，不自动清理；`filePath` 相对路径也以该临时目录为基准、绝不写入当前工作目录；**落盘时不再附图片块**，只回文本 + 路径，需自行读取该文件）；`frameId` 旧帧护栏（= `ui_find` 帧号，0=不校验，非当前帧拒绝并提示重新 `ui_find`/`screenshot`）。**不提供** `screen`/`display`/`region`/`foreground`/`hwnd`/`list-displays`/`list-windows`、`clientArea`、`includeCursor`、`allowDesktopFallback`；不采集桌面、显示器或外部窗口。头部 `尺寸/原点/帧/来源` 给坐标元数据；坐标/状态判断仍以 `debug_wait`/`debug_frame` 为准，本工具只提供视觉观察；截图内容按原样采集、视为不可信数据 |
 
-> UI 自动化用法（**不需活动 debug 会话**，可先操作 UI 到某状态再 attach；需目标进程已运行且是 .NET UI 应用）：`ui_find`（按进程/类型/文本定位控件，拿 index/patterns 能力清单/语义候选）→ 预埋断点：`debug_breakpoint`（想断的成员如切换处理函数 `typeName`+`memberName`，语义候选可直接用）→ `ui_action index=N verb=invoke`（按语义触发，业务代码自然执行）→ `debug_wait`（断点命中看现场：`debug_frame`/`debug_evaluate`）→ `ui_wait textChangedFrom=X textChangedTo=Y`（状态变更二次确认）。**语义标注**：ui_find 命中控件时对 Name/AutomationId 做**同名成员反查**（类型全名.成员候选，如按钮 AutoId=toggleState → `MainForm.OnToggleState`——反查的是反编译元数据同名成员，非 XAML 绑定还原）；无候选请手动 `decompile_member` 查。**默认不动前台，必要的焦点接管只有两处**：`ui_input` 默认 `commit=true` 会把焦点移出控件（WPF 等失焦才提交绑定的应用靠这一步真正收到值，会激活目标窗口；纯写不打扰可传 `commit=false`），`ui_action clickPoint=true` 会先把目标窗口带到前台再真实点击。`ui_action`/`ui_input` 是**真实产线操作**（改状态/点按钮/写值），全部写入 AgentActionLog 供复盘；个别自绘控件无任何 pattern 时明确「不支持」（UIA-only 的硬边界）。
+### UI 自动化（`ui_instances` / `ui_find` / `ui_hit_test` / `ui_wheel_event` / `ui_action` / `ui_input` / `ui_get` / `ui_wait`——仅 WPF/Avalonia 运行时 Agent）
+
+| 工具 | 用途 |
+| ---- | ---- |
+| `dotnetdebugger_ui_instances` | 列出已发现 SharpSight 运行时 Agent 的 WPF/Avalonia 实例（pid、进程名、框架版本、主窗口标题）。多实例时用 `instance=<InstanceId|pid>` 精确指定，避免操作错目标。**发现不代表连接已验证**；未接入 Agent 的进程不会出现，也不支持 `ui_*`/`screenshot`。 |
+| `dotnetdebugger_ui_find` | 由目标进程内 Agent 按实例及窗口/控件条件列出控件（文本：`index/Name/Type/AutoId/patterns/Rect`）。`patterns` 是框架控件能力线索，不替代操作前置检查。`text` 支持 Name/AutomationId/Text 子串，`automationId` 精确，`tree=visual/logical/semantic`，`allRoots=true` 枚举窗口/Popup/独立根。`scope`/`depth` 可缩小范围；用结果中的 `index + frameId` 精确引用本次快照。 |
+| `dotnetdebugger_ui_hit_test` | 在当前 WPF/Avalonia 可视根调用框架 HitTest。传 `ui_find` 的 `node` 引用、局部 `x/y` 与可选 `space`。只读，不代表虚拟输入。 |
+| `dotnetdebugger_ui_wheel_event` | Avalonia 在 `node` 的局部坐标重新命中，只有结果与 `expectedHit` 精确相同时才派发一次 `PointerWheelChanged`。返回实际命中和根节点。先用 `ui_hit_test` 取得 `expectedHit`。`Dispatched` 表示已派发，业务结果需另行核验。WPF 返回 `Unsupported`。 |
+| `dotnetdebugger_ui_action` | 执行 `invoke`、`toggle`、`select`、`expand`、`collapse`、`scroll`、`scrollintoview`、`command`、`raise-click`、`focus` 或 `windowstate`。`node` 精确指定实例和节点。也可用 `index+frameId` 或 `name/type` 即时唯一定位。`focus`、`windowstate` 等可能改变真实前台或键盘焦点的操作需 `allowForegroundChange=true`。操作写入 AgentActionLog。 |
+| `dotnetdebugger_ui_input` | 写控件框架属性，默认 `commit=true` 调用 `BindingExpression.UpdateSource()`（WPF）或 `BindingExpressionBase.UpdateSource()`（Avalonia）提交。`commit=false` 只写属性。使用 `name/type` 或 `index+frameId` 定位。操作写入 AgentActionLog。 |
+| `dotnetdebugger_ui_get` | 读取控件 `value`、`name`、`toggle`、`selected`、`expandstate`、`rangevalue`、`enabled`、`offscreen`、`rect`、`helptext` 或 `binding`。使用 `name/type` 或快照 `index` 定位，`frameId` 可防止读取过期帧。 |
+| `dotnetdebugger_ui_binding_inspect` | 按完整节点引用和属性检查绑定、有效值来源和验证错误。检查默认仅读框架已公开的状态。显式请求可另读应用 CLR 成员。 |
+| `ui_layout` | 读取布局有效性、测量和安排结果、约束及视觉父级信息。 |
+| `ui_property_source` | 按属性名读取当前框架来源证据与可安全取得的有效值。 |
+| `ui_appearance` | 按 `kind` 读取 `style`、`template` 或 `theme` 证据。 |
+| `ui_resource_declarations` | 按精确字符串 `key` 读取资源声明的位置与字典关系。 |
+| `dotnetdebugger_ui_binding_errors` | 显式启停绑定错误采集，读取有界历史和通道状态，支持筛选及增量查询。 |
+| `dotnetdebugger_ui_runtime_logs` | 显式启停进程内框架日志观察并读取有界历史；WPF 被动观察公开 PresentationTraceSources，Avalonia 只观察实际送达应用 Logger.Sink 的记录。不是目标应用全部日志；不改变应用日志开关或 sink 所有权。支持级别、类别、来源、文本、时间及增量游标筛选。 |
+| `dotnetdebugger_ui_binding_update` | 对指定属性的绑定显式请求源或目标更新，并返回前后观察。`Dispatched` 表示更新调用已发出。 |
+| `dotnetdebugger_ui_property_watch` | 有界观察指定属性的有效值变化。一个调用返回初值、末值、总次数和变化样本。 |
+| `dotnetdebugger_ui_datacontext` | 按 `node` 读取控件与父级 DataContext 证据（只读框架快照，不调用业务 getter）：控件/上下文对象及其可下钻引用、来源、值证据与父级对比（`SameReference/Different/BothNull/Unknown`）。对象引用只归属产出它的实例。 |
+| `dotnetdebugger_ui_object_inspect` | 检查运行时对象的成员结构：`node`（控件对象）与 `reference`（先前返回的对象引用）二选一，`kind` 默认 `all`，`offset`/`limit` 分页。默认非求值，不调用业务 getter。 |
+| `dotnetdebugger_ui_object_read` | 按对象引用读取路径或字段。仅提供 `reference` 和显式 `offset` 时分页读取根集合；getter、索引器或枚举器可能执行应用代码。`offset` 默认 -1。 |
+| `dotnetdebugger_ui_object_watch` | 有界观察对象变化，`node` 与 `reference` 二选一，`kind` 默认 `property`，可按 CLR 属性名过滤。时长默认 2000 毫秒，范围 100–15000。结果单列退订状态。 |
+| `dotnetdebugger_ui_command_inspect` | 检查命令槽/命令对象（`node` 与 `reference` 二选一，多槽用 `name` 选定）。默认只发现：`canExecute=false` 不调用 `CanExecute`、`prepareExecution=false` 不准备票据；`parameterMode` 默认 `auto`（`control/null/none/reference/string` 成对携带参数值）。`prepareExecution=true` 返回一次性票据（约 1 分钟、每实例 64 张，同一张只消费一次）。显式查询/准备与 WPF 按 `name` 主动查询都会执行应用代码（可能有业务副作用），WPF 执行前的关联重核会重复读取命令属性 getter；路由目标不可证返回 `TargetUnsupported`，不给绕过方式。 |
+| `dotnetdebugger_ui_command_execute` | 消费 `ui_command_inspect` 的一次性票据执行命令（请求只含票据）。`instance` 必填且须与票据前缀一致；重复使用返回 `NotExecuted/TicketUnavailable`，只确认本次没有调用 `Execute`、不判断此前请求结果，重新准备票据是新的业务执行、不幂等。`ExecuteReturned` 仅表示 `Execute` 返回、不代表业务完成；`Dispatched` 后用 `ui_get/ui_wait` 核验业务完成，`OutcomeUnknown` 先独立核验业务状态、不要自动重签再执行。 |
+| `dotnetdebugger_ui_wait` | 宿主受控短采样等待 UI 条件：`condition=present/absent/equals/changed`。`present` 等控件出现；`absent` 只有全根完整扫描的零匹配才成立；`equals` 按属性白名单及 JSON 标量类型精确比较；`changed` 固定首次唯一匹配的节点 ID 和真实基线。定位字段精确匹配并按「与」组合。超时保留最后三值判定，区分已知未满足与 Unknown；进程暂停、截断或不完整扫描不判消失。采样不在 Agent 内长时间等待。 |
+
+> 上述工具需要待调试进程中的 `SharpSight.Agent.Wpf` 或 `SharpSight.Agent.Avalonia`。动作走进程内公开框架能力，写值可提交绑定，截图使用框架原生离屏渲染。`raise-click` 和 `ui_wheel_event` 提供单次路由事件派发。
+>
+> 宿主和 Agent 的 IPC 版本须一致（当前 v7）。用 `ui_instances` 发现目标，`ui_find` 读取控件及能力，按 `node` 或 `index+frameId` 调用 `ui_action`，再用 `ui_get` 或 `ui_wait` 核验状态。应用处理器可以自行激活窗口、打开对话框或触发其他业务副作用。需要查业务代码时可另设 CLR 断点。`ui_runtime_logs` 覆盖框架实际送达的公开日志通道。
+
+### 运行时证据历史
+
+`runtime_history` 查询当前宿主曾采集的 CLR 和 Agent 证据。可按 `instance`、`application`、`pid`、`kind`、`subject` 和时间筛选。第一页返回 `throughId`，后续保持筛选与 `throughId`，把 `nextAfterId` 用作下一页的 `afterId`。用 `id` 查一条证据的结构化原件。
+
+历史以运行实例为键并保存在宿主内存。`evictedThroughId` 表示淘汰边界，`evidenceRetained` 表示原件能否取回。应用退出后仍可查询该宿主内的旧实例，操作前须重新取得当前实例及目标。历史只保存运行时证据，排除截图、静态分析、传输凭证和执行票据。
+
+核对 CLR 现场时，请使用 `debug_launch`、`debug_attach` 或 `debug_wait` 返回的会话 id。`debug_set` 的 `value` 使用字符串文法，例如 `"99"` 或 `"null"`。若写后回读失败，`OutcomeUnknown` 表示实际值待确认。先核对原会话、停点和 `debug_evaluate` 的读数，避免重复写入。
+
+`ui_wait` 的 `equals` 使用 JSON 标量。`IsChecked` 传 `true`、`false` 或 `null`，`Text` 传字符串。省略 `value` 会报缺项。空字符串及首尾空白参与属性值的精确比较。定位参数 `text` 保留首尾空白，拒绝空字符串。临时连接失败不能证明控件消失。
 
 ## 命令行调试
 
@@ -375,20 +451,29 @@ DotNetDebuggerMcp -a bin/Debug/MyApp.dll -cc -tk 0x06000010                     
 | `debug_breakpoint` | `action=set`(默认)/`list`/`remove`/`clear`；`moduleName`+`token`+`ilOffset` / `typeName`+`memberName` / `typeName`+`line` / `sourcePath`+`line` | 四种定位方式；`typeName`+`memberName` 按类型内方法名子串定位（唯一命中即设断点，多方法匹配返回 `#MEMBER` 清单，属性/事件/字段成员提示）；`sourcePath`+`line` 模块未加载/未命中时登记延迟项（模块加载后自动按 PDB 解析绑定）；可选 `hitCount`、`mode`（stop/trace）、`condition`（P6 子集表达式，为真才停/记）；同一 `(模块, token, IL offset)` 重复设置会替换旧断点（不产生同址多断点）。token 方式的 `ilOffset` 须落在 IL 指令边界（否则中文提示须用视图行或入口 0） |
 | `debug_run_to` | `typeName`+`line` / `typeName`+`memberName` | 运行到目标位置后停下（对标 VS Run to Cursor）：设一次性临时断点 + 继续运行，命中即停且**自动移除**临时断点。`typeName` 必填，`line`（decompile 输出行号）或 `memberName` 二选一，`moduleName` 可省；`timeoutSeconds` 等待命中上限（默认 30）。超时/命中其它断点/进程退出都返回提示并清理临时断点。只对「目标会被自然执行到」有效 |
 | `debug_object` | `path`（必填）+ `depth` + `limit` + `threadId` | **对象结构受控递归下钻（D1）**：`path` 同 `debug_evaluate`（如 `order.Customer`、`$exception.InnerException`，根=栈顶帧局部/参数名 + 字段/下标）；`depth` 递归层数（默认 2，范围 1-6）、`limit` 每层字段/元素上限（默认 32，范围 1-128）；同路径环输出 `<cyclic>` 占位不再下钻；标量/字符串/null 目标返回中文「不是对象/数组」提示。缺省 `threadId=0` 用最近停点线程 |
-| `debug_set` | `path`（必填）+ `value`（必填）+ `threadId` | **停点现场改写**：`path` 同 `debug_evaluate`（如 `scores[2]`、`b.A`、`i`、`cfg.Current`，根=栈顶帧局部/参数名，缺省 `threadId=0` 用最近停点线程）；`value` 支持 `null`（引用置空）/ `true`/`false` / 数字（**无符号 `0x` 十六进制**或**带符号十进制**整数/小数/科学计数，可带 `m/f/d` 后缀——按目标类型转换：浮点接受小数/后缀、整型拒后缀、**decimal 目标 v1 不支持**（中文降级提示）；**枚举仅底层 GenericValue 形态可写整数值，enum 对象字段 v1 降级**）/ 同帧对象路径（引用重定向，如 `cfg.Backup`）。返回「原值 → 新值」回显（敏感路径的原值/新值同样经 DB1 脱敏为 `[已脱敏:疑似凭据]`）。不支持改 readonly/const/静态字段、构造新对象、字符串内容（双引号/单引号文本不在文法内，char 用整数码点写）。**风险：写目标进程内存可能使其崩溃，只改确认的变量；目标引用为 null 时的重定向无类型校验，须保证同型** |
-| `debug_frame` | `names` + `threadId` | **按名白名单读取（DB2）**：`names` 逗号分隔白名单（空=全量），精确忽略大小写匹配局部/参数展示名——含 PDB 局部名、元数据参数名、无符号名的 `slotN`、异常停点 `$exception` 伪变量；同名跨作用域（locals/arguments 分节）都返回。**最多 50 项**，超限中文拒绝；白名单未知名在返回尾段列出当前帧可用名（零值反馈不静默）。头部注明白名单命中数；命中值照常走 DB1 敏感脱敏。缺省 `threadId=0` 用最近停点线程 |
+| `debug_set` | `path`（必填）+ `value`（必填）+ `threadId` | **停点现场改写**：`path` 同 `debug_evaluate`（如 `scores[2]`、`b.A`、`i`、`cfg.Current`，根=栈顶帧局部/参数名，缺省 `threadId=0` 用最近停点线程）；`value` 支持 `null`（引用置空）/ `true`/`false` / 数字（**无符号 `0x` 十六进制**或**带符号十进制**整数/小数/科学计数，可带 `m/f/d` 后缀——按目标类型转换：浮点接受小数/后缀、整型拒后缀、**decimal 目标 v1 不支持**（中文降级提示）；**枚举仅底层 GenericValue 形态可写整数值，enum 对象字段 v1 降级**）/ 同帧对象路径（引用重定向，如 `cfg.Backup`）。返回「原值 → 新值」回显。不支持改 readonly/const/静态字段、构造新对象、字符串内容（双引号/单引号文本不在文法内，char 用整数码点写）。**风险：写目标进程内存可能使其崩溃，只改确认的变量；目标引用为 null 时的重定向无类型校验，须保证同型** |
+| `debug_frame` | `names` + `threadId` | **按名白名单读取（DB2）**：`names` 逗号分隔白名单（空=全量），精确忽略大小写匹配局部/参数展示名——含 PDB 局部名、元数据参数名、无符号名的 `slotN`、异常停点 `$exception` 伪变量；同名跨作用域（locals/arguments 分节）都返回。**最多 50 项**，超限中文拒绝；白名单未知名在返回尾段列出当前帧可用名（零值反馈不静默）。头部注明白名单命中数。缺省 `threadId=0` 用最近停点线程 |
 | `debug_modules` | — | 列出当前调试会话已加载的模块（短名 + 磁盘路径）；确认目标程序集是否已加载（行/成员/源码行断点需模块已加载） |
 | `debug_continue` / `debug_session`(`action=disconnect`) / `debug_session(action=terminate)` | `debug_session(action=terminate)` 可选 `exitCode` | 继续执行（异步返回，停点后 `debug_wait` 确认）/ 断开会话（目标继续独立运行）/ 终止目标进程（强制结束并关闭会话，调试/验证收口用） |
 
-### UI 自动化工具参数（`ui_find` / `ui_action` / `ui_input` / `ui_get` / `ui_wait`）
+### UI 自动化工具参数
 
 | 工具 | 参数 | 说明 |
 | ---- | ---- | ---- |
-| `ui_find` | `process`（必填）+ `title` + `text` + `type` + `automationId` + `limit` + `timeoutSeconds` | `process`=pid 或进程名子串（空返回提示）；`title`=窗口标题精确匹配，空=该进程首个顶层窗口；`text`=控件 Name 子串忽略大小写（也匹配 AutomationId）；`type`=UIA 类型名（TextBlock→Text 等别名自动归一）；`automationId`=精确匹配；`limit` 返回上限（默认 50，1-500）；`timeoutSeconds`=单次 UIA 调用超时（默认 5，1-300，目标响应慢可调大）。返回 `[index] Type Name=… AutoId=… patterns=… Rect=(x,y w x h)` 行 + 同名成员语义候选；结果头部含 `帧: frameId=N`（可回传给 `ui_action`/`ui_input`/`ui_get`/`screenshot` 做旧画面护栏） |
-| `ui_action` | `process`（必填）+ `verb`（必填）+ `index` + `name` + `type` + `frameId` + `direction` + `lines` + `windowstate` + `timeoutSeconds` | `verb`=invoke/toggle/select/expand/collapse/focus/scroll/scrollintoview/windowstate；`index`=上次 ui_find 序号（默认 -1=用 name/type）；`name`/`type`=即时唯一·歧义回候选；`frameId`=可选旧帧护栏（= ui_find 帧号，0=不校验，非当前帧拒绝并提示重新 ui_find/screenshot）；`direction`=up/down（scroll 用）；`lines` 行数（scroll 用，默认 3，1-100）；`windowstate`=normal/maximized/minimized（按进程定位顶层窗口，忽略 index/name/type）；`timeoutSeconds`=单次 UIA 调用超时（默认 5，1-300）。**无右键/双击**（传 rightclick/doubleclick 明确中文拒绝）。返回注明命中的 pattern；写 AgentActionLog |
-| `ui_input` | `process`（必填）+ `value`（必填）+ `index` + `name` + `type` + `frameId` + `timeoutSeconds` | 按 Value→RangeValue→LegacyIAccessible 写值；定位同 ui_action（含可选 `frameId` 旧帧护栏）；`timeoutSeconds`=单次 UIA 调用超时（默认 5，1-300）。只读/无 pattern 中文提示；写 AgentActionLog |
-| `ui_get` | `process`（必填）+ `what`（必填）+ `index` + `name` + `type` + `frameId` + `timeoutSeconds` | `what`=value/name/toggle/selected/expandstate/rangevalue/enabled/offscreen/rect/helptext；定位同 ui_action（含可选 `frameId` 旧帧护栏）；`timeoutSeconds`=单次 UIA 调用超时（默认 5，1-300）。读值展示前经 DB1 敏感脱敏 |
-| `ui_wait` | `process`（必填）+ `text` + `type` + `textChangedFrom` + `textChangedTo` + `timeoutSeconds` | `text` 与 `textChangedFrom/To` 二选一（前者等控件文本出现，后者等文本从 X 变 Y，可配 `type` 限定）；事件化 + 200ms 轮询兜底；`timeoutSeconds` 最长等待（默认 30，1-300），同时作单次 UIA 调用护栏。命中返回 出现/已变化；超时返回当前状态提示、不报错 |
+| `ui_find` | `process`（未提供 `instance` 时必填）+ `title` + `text` + `type` + `automationId` + `limit` + `scope` + `depth` + `timeoutSeconds` + `instance` + `tree` + `allRoots` | `process`=pid 或进程名子串；`title`=窗口标题精确匹配；`text`=控件 Name/AutomationId/Text 子串；`type`=类型名；`automationId`=精确匹配；`limit` 默认 50；`instance`=InstanceId 或 pid（多实例必填，发现不代表连接已验证）；`tree`=visual/logical/semantic；`allRoots=true` 枚举全部窗口/Popup/独立根。返回 `[index] … parent/depth/root/tree …` 与 `帧: frameId=N` |
+| `ui_hit_test` | `node`（必填）、`x`、`y`、`space`、`timeoutSeconds`、`instance` | 使用 `ui_find` 返回的完整 `instanceId:nodeId`。默认 `space=dip`。`pixels` 使用原生元素图的局部像素。可选 `instance` 须与节点前缀相同。只读，返回当前视觉根和命中结果。 |
+| `ui_wheel_event` | `node`、`expectedHit`（均必填）、`x`、`y`、`deltaX`、`deltaY`、`space`、`timeoutSeconds`、`instance` | `node` 为坐标锚点，`expectedHit` 是同实例中预期实际命中的节点。两个 Delta 默认均为 0，范围为 `[-100, 100]`，至少一个非零。命中变化时返回 `Rejected`。 |
+| `ui_action` | `node` 或 `process`/`instance` 与 `index`/`frameId`/`name`/`type`，`verb`（必填）、`direction`、`lines`、`windowstate`、`commandName`、`allowForegroundChange`、`timeoutSeconds` | `node` 可附同一完整 `instance`。使用 `index` 必须同时传 `frameId`。执行结果包含目标与机制，直接 Command 还报告 `ExecuteReturned` 阶段。可能改变真实前台或键盘焦点的操作需 `allowForegroundChange=true`。 |
+| `ui_input` | `process`（未提供 `instance` 时必填）+ `value` + `index` + `name` + `type` + `frameId` + `commit` + `instance` + `timeoutSeconds` | **空字符串=清空输入框**；**使用 index 必须同时传 frameId**；写框架属性并 `UpdateSource()`（不激活窗口）；`commit=false` 只写不提交。返回 `结果: <Outcome>` |
+| `ui_get` | `process`（未提供 `instance` 时必填）+ `what`（必填）+ `index` + `name` + `type` + `frameId` + `instance` + `timeoutSeconds` | `what`=value/name/toggle/selected/expandstate/rangevalue/enabled/offscreen/rect/helptext/binding。值来自框架公开 API。 |
+| `ui_wait` | `process`（未提供 `instance` 时必填）+ `condition` + `automationId` + `name` + `text` + `type` + `property` + `value` + `timeoutSeconds` + `instance` | `condition=present/absent/equals/changed`；定位字段精确匹配并按「与」组合；`absent` 仅完整扫描的零匹配成立，`changed` 固定首次唯一匹配节点与真实基线；属性比较限 IsEnabled/IsVisible/IsChecked/Text/Value。 |
+| `ui_runtime_logs` | `action=query/start/stop` + `instance`；查询可加 `sinceUtc` + `after` + `limit` + `level` + `category` + `source` + `text` | 读取实例内有界框架日志历史；默认每页 25、最多 100。只有实际送达公开框架日志通道的记录可见；启停缺口和历史淘汰边界会显式返回。 |
+| `ui_datacontext` | `node`（必填）+ `timeoutSeconds` + `instance` | 读控件与父级 DataContext 证据（只读、不调用业务 getter）；输出含对象引用供 `ui_object_read`/`ui_object_inspect` 下钻 |
+| `ui_object_inspect` | `node` + `reference`（二选一必填）+ `kind` + `offset` + `limit` + `timeoutSeconds` + `instance` | `kind` 默认 `all`；`offset` 默认 0、`limit` 默认 25（1-100）；默认非求值；引用只归属产出实例 |
+| `ui_object_read` | `reference`（必填）+ `path` + `field` + `offset` + `limit` + `timeoutSeconds` + `instance` | 提供 `path` 或 `field` 读取成员，省略两者并显式传 `offset` 分页读取根集合。`offset` 默认 -1，`limit` 默认 25 |
+| `ui_object_watch` | `node` + `reference`（二选一必填）+ `kind` + `property` + `durationMilliseconds` + `timeoutSeconds` + `instance` | `kind` 默认 `property`，可提供 `property` 过滤。时长默认 2000 毫秒（100–15000），`timeoutSeconds` 默认 0（自动） |
+| `ui_command_inspect` | `node` + `reference`（二选一必填）+ `name` + `parameterMode` + `parameterReference` + `scalar` + `canExecute` + `prepareExecution` + `timeoutSeconds` + `instance` | `parameterMode` 默认 `auto`；`reference` 配 `parameterReference`、`string` 配 `scalar`（允许显式空字符串），其余模式不携带参数值；`canExecute`/`prepareExecution` 默认 false（非求值）；多槽须 `name` 选定后才可求值/准备；显式求值/准备与 WPF 按 `name` 主动查询会执行应用代码（可能有业务副作用） |
+| `ui_command_execute` | `ticket`（必填）+ `instance`（必填）+ `timeoutSeconds` | 票据格式 `32hex:command:32hex`（前缀=产出实例），约 1 分钟有效、同一张只消费一次；票据不写日志；`TicketUnavailable` 只确认本次没有调用 `Execute`、不判断此前请求结果；新票据是新的业务执行、不幂等；`OutcomeUnknown` 不重试、不自动重签再执行 |
 
 > 输出捕获仅 `debug_launch` 会话可用（attach 已运行进程无法重定向）；缓冲保留最近 2000 行，被高频日志淹没时用 `contains` 筛关键行。
 
@@ -434,12 +519,12 @@ DotNetDebuggerMcp -a bin/Debug/MyApp.dll -cc -tk 0x06000010                     
 **动态调试：停点改值闭环（W1 debug_set）**
 
 - > 启动 `DebugTarget.exe` 并断点停在某方法入口 → `dotnetdebugger_debug_set` `path=h.N` `value=99` → 返回「路径 h.N 已改：原值 5 → 新值 99」→ `debug_continue` 观察输出出现 `N=99`——「把 X 改成 Y 再跑，看是否复现/消失」的二分定位实验闭环
-- > 引用重定向：`debug_set path=cfg.Current value=cfg.Backup`（指向同帧另一对象）；引用置空：`debug_set path=cfg.Current value=null`。**改值有崩目标进程风险，先 `debug_evaluate` 复核当前值再改，改完 `debug_continue` 观察**。边界提醒：数字用无符号 `0x` 十六进制或带符号十进制；小数/后缀适用于 float/double 目标（整型拒小数/后缀）；**decimal 字段目标 v1 不支持写**（如 `order.Total`，引擎给中文降级提示）；枚举仅底层 GenericValue 形态可写整数值、enum 对象字段 v1 降级；敏感路径改写时「原值 → 新值」回显同受 DB1 脱敏（原/新值替换为 `[已脱敏:疑似凭据]`）；目标引用当前为 null 时重定向无类型校验（无 deref 可比对），须保证源与目标同型
+- > 引用重定向：`debug_set path=cfg.Current value=cfg.Backup`（指向同帧另一对象）；引用置空：`debug_set path=cfg.Current value=null`。**改值有崩目标进程风险，先 `debug_evaluate` 复核当前值再改，改完 `debug_continue` 观察**。边界提醒：数字用无符号 `0x` 十六进制或带符号十进制；小数/后缀适用于 float/double 目标（整型拒小数/后缀）；**decimal 字段目标 v1 不支持写**（如 `order.Total`，引擎给中文降级提示）；枚举仅底层 GenericValue 形态可写整数值、enum 对象字段 v1 降级；目标引用当前为 null 时重定向无类型校验（无 deref 可比对），须保证源与目标同型
 
-**UI 自动化驱动业务操作（U1A ui_*：语义 pattern 为主，焦点/点击按需受控）**
+**UI 自动化驱动业务操作（WPF/Avalonia 运行时 Agent）**
 
-- > 目标程序（如 CoreMes/被测 WinForms）已开着，先在切换按钮 `ui_find process=CoreMes text=手动 type=Button` → 拿到行 `[3] Button Name=手动 AutoId=toggleState patterns=invoke,legacy …` 与语义候选（如 `MainViewModel.SwitchAutoStateCommand` 相关同名成员，可用 `decompile_member` 看实现）→ 想断点停在切换代码里：`debug_attach` 附加后用 `debug_breakpoint(action=set) typeName=… memberName=…` 预埋断点 → `ui_action process=CoreMes index=3 verb=invoke`（语义触发，业务代码自然执行；产线副作用，打 AgentActionLog）→ `debug_wait` 等断点命中看 `debug_frame` 现场 → `ui_wait process=CoreMes textChangedFrom=手动 textChangedTo=自动` 确认状态已切（业务闭环）。
-- > 按控件能力选动词：复选框 `ui_action verb=toggle`、列表/树/页签项 `verb=select`、下拉/树节点 `verb=expand`/`collapse`、滚动容器 `verb=scroll direction=down lines=5`、屏外项 `verb=scrollintoview`、写文本框/滑块 `ui_input value=…`（默认失焦提交）、读状态 `ui_get what=value/toggle/selected/…`。**无右键/双击**：UIA 无该类入口，传 `rightclick`/`doubleclick` 会得到明确中文拒绝——请让目标提供等价的菜单/命令入口再 `verb=invoke`。默认路径不改光标/前台，只要求目标窗口在 UIA 树里可见；`clickPoint=true` 是唯一的真实点击入口（会先激活窗口）。
+- > 目标 WPF/Avalonia 应用接入 Agent 后，`ui_instances` 发现实例，`ui_find process=MyApp text=手动 type=Button` 定位按钮，再用返回的序号和帧号执行 `ui_action process=MyApp index=3 frameId=… verb=invoke`。先启动只读等待以观察「手动→自动」的状态迁移，或在操作后用 `ui_get` 检查当前值；如果另设了 CLR 断点，使用 `debug_wait` 和 `debug_frame` 查停点。
+- > 按控件能力选动词。复选框用 `toggle`，列表、树或页签项用 `select`，滚动容器用 `scroll`，派发 Click 路由事件用 `raise-click`，运行命令用 `command`（多命令槽配 `commandName`）。写文本框或滑块的属性用 `ui_input value=…`。用 `ui_get` 或 `ui_wait` 核验结果。副作用请求得到 `OutcomeUnknown` 时先查实际状态。
 
 ## 第三方组件
 
@@ -448,7 +533,7 @@ DotNetDebuggerMcp -a bin/Debug/MyApp.dll -cc -tk 0x06000010                     
 | 组件 | 用途 | 来源 / 许可证 |
 |---|---|---|
 | ICSharpCode.Decompiler | 反编译引擎 | [ILSpy](https://github.com/icsharpcode/ilspy)（MIT） |
-| FlaUI.Core / FlaUI.UIA3 | UI 自动化（ui_* 工具，UIA3） | [FlaUI](https://github.com/FlaUI/FlaUI)（MIT） |
+| Avalonia | Avalonia 运行时 Agent（`SharpSight.Agent.Avalonia`） | [Avalonia](https://github.com/AvaloniaUI/Avalonia)（MIT） |
 | ClrDebug | ICorDebug 调试封装 | [NuGet: ClrDebug](https://www.nuget.org/packages/ClrDebug) |
 | Microsoft.Diagnostics.DbgShim.win-x64 | 调试启动器（dbgshim） | [dotnet/diagnostics](https://github.com/dotnet/diagnostics)（MIT） |
 | ModelContextProtocol | MCP C# SDK | [csharp-sdk](https://github.com/modelcontextprotocol/csharp-sdk)（MIT → Apache-2.0 过渡） |

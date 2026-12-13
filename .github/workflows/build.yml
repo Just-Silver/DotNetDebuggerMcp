@@ -26,12 +26,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # ---- UI 自动化（UiTools 集合：真实桌面 UIA 驱动，独占桌面）----
-          # ui-a：两个写值长用例 + 按 index 重解析的 stale 用例；ui-b：其余 Ui* 用例（互为补集）
-          - shard: ui-a
-            filters: --filter-method DotNetDebuggerMcp.Tests.DebugUiToolsTests.UiInput_* --filter-method DotNetDebuggerMcp.Tests.DebugUiToolsTests.UiAction_ByIndex_* --filter-method DotNetDebuggerMcp.Tests.DebugUiToolsTests.UiActionInvoke_Button_*
-          - shard: ui-b
-            filters: --filter-class DotNetDebuggerMcp.Tests.DebugUiToolsTests --filter-not-method DotNetDebuggerMcp.Tests.DebugUiToolsTests.UiInput_* --filter-not-method DotNetDebuggerMcp.Tests.DebugUiToolsTests.UiAction_ByIndex_* --filter-not-method DotNetDebuggerMcp.Tests.DebugUiToolsTests.UiActionInvoke_Button_*
+          # ---- WPF/Avalonia Agent 端到端 ----
+          # ui-agent 含 WheelEventContractTests（该片构建 WheelSample 夹具并设 SHARPSIGHT_WHEEL_FIXTURES）
+          - shard: ui-agent
+            filters: --filter-class DotNetDebuggerMcp.Tests.DebugUiToolsTests --filter-class DotNetDebuggerMcp.Tests.RuntimeAgentTests --filter-class DotNetDebuggerMcp.Tests.ScreenshotToolTests --filter-class DotNetDebuggerMcp.Tests.AgentActionSemanticsTests --filter-class DotNetDebuggerMcp.Tests.WheelEventContractTests --filter-class DotNetDebuggerMcp.Tests.WpfBindingDiagnosticTests --filter-class DotNetDebuggerMcp.Tests.AvaloniaBindingDiagnosticTests --filter-class DotNetDebuggerMcp.Tests.WpfBindingErrorsTests --filter-class DotNetDebuggerMcp.Tests.AvaloniaBindingErrorsTests --filter-class DotNetDebuggerMcp.Tests.AvaloniaRuntimeObjectTests --filter-class DotNetDebuggerMcp.Tests.WpfRuntimeLogsTests --filter-class DotNetDebuggerMcp.Tests.AvaloniaRuntimeLogsTests
+          # startup-hook 含 FrameworkPointTests（复用本片的 Startup Hook 夹具目录与 SHARPSIGHT_TEST_STARTUP_FIXTURES）
+          - shard: startup-hook
+            filters: --filter-class DotNetDebuggerMcp.Tests.StartupHookIntegrationTests --filter-class DotNetDebuggerMcp.Tests.SingleFileRuntimeConfigTests --filter-class DotNetDebuggerMcp.Tests.StartupAgentLaunchTests --filter-class DotNetDebuggerMcp.Tests.StartupHookCompatibilityTests --filter-class DotNetDebuggerMcp.Tests.R2F08ClrQueueTests --filter-class DotNetDebuggerMcp.Tests.FrameworkPointTests
 
           # ---- 动态调试端到端（真实 launch/attach 目标进程；单活动调试会话）----
           # debug-a：断点系（运行到光标/行断点/成员断点/条件断点/源码行断点/异常过滤/异步状态机/trace）
@@ -43,17 +44,83 @@ jobs:
 
           # ---- 兜底分片：其余全部宿主测试（AppServices 集合 + 纯逻辑用例；新增测试类默认落此片）----
           - shard: core
-            filters: --filter-not-class DotNetDebuggerMcp.Tests.DebugUiToolsTests --filter-not-class DotNetDebuggerMcp.Tests.DebugMcpToolsTests --filter-not-class DotNetDebuggerMcp.Tests.DebugVariablesNamesWhitelistTests
+            filters: --filter-not-class DotNetDebuggerMcp.Tests.DebugUiToolsTests --filter-not-class DotNetDebuggerMcp.Tests.RuntimeAgentTests --filter-not-class DotNetDebuggerMcp.Tests.ScreenshotToolTests --filter-not-class DotNetDebuggerMcp.Tests.AgentActionSemanticsTests --filter-not-class DotNetDebuggerMcp.Tests.WheelEventContractTests --filter-not-class DotNetDebuggerMcp.Tests.DebugMcpToolsTests --filter-not-class DotNetDebuggerMcp.Tests.DebugVariablesNamesWhitelistTests --filter-not-class DotNetDebuggerMcp.Tests.StartupHookIntegrationTests --filter-not-class DotNetDebuggerMcp.Tests.SingleFileRuntimeConfigTests --filter-not-class DotNetDebuggerMcp.Tests.StartupAgentLaunchTests --filter-not-class DotNetDebuggerMcp.Tests.StartupHookCompatibilityTests --filter-not-class DotNetDebuggerMcp.Tests.R2F08ClrQueueTests --filter-not-class DotNetDebuggerMcp.Tests.FrameworkPointTests --filter-not-class DotNetDebuggerMcp.Tests.WpfBindingDiagnosticTests --filter-not-class DotNetDebuggerMcp.Tests.AvaloniaBindingDiagnosticTests --filter-not-class DotNetDebuggerMcp.Tests.WpfBindingErrorsTests --filter-not-class DotNetDebuggerMcp.Tests.AvaloniaBindingErrorsTests --filter-not-class DotNetDebuggerMcp.Tests.AvaloniaRuntimeObjectTests --filter-not-class DotNetDebuggerMcp.Tests.UiVisualDiagnosticsMatrixTests --filter-not-class DotNetDebuggerMcp.Tests.WpfRuntimeLogsTests --filter-not-class DotNetDebuggerMcp.Tests.AvaloniaRuntimeLogsTests
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            8.0.x
+            10.0.x
       - name: Generate test data
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File tests/Fixtures/generate-testdata.ps1
+      - name: Generate Startup Hook test data
+        if: matrix.shard == 'startup-hook'
+        shell: pwsh
+        run: |
+          $fixtures = Join-Path $env:RUNNER_TEMP 'startup-hook-fixtures'
+          $explicit = Join-Path $env:RUNNER_TEMP 'startup-hook-explicit'
+          $compatibility = Join-Path $env:GITHUB_WORKSPACE '.review/startup-hook-compatibility'
+          ./tests/Fixtures/generate-startup-hook-testdata.ps1 -ArtifactsPath $fixtures
+          foreach ($name in 'WpfBindingSample', 'AvaloniaSample') {
+            dotnet build "tests/Fixtures/$name/$name.csproj" -c Release --artifacts-path $explicit
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ./tests/Fixtures/build-clr-queue-fixtures.ps1
+          ./tests/Fixtures/build-startup-hook-compatibility-fixtures.ps1 -ArtifactsPath $compatibility
+          "SHARPSIGHT_TEST_STARTUP_FIXTURES=$fixtures" >> $env:GITHUB_ENV
+          "SHARPSIGHT_TEST_EXPLICIT_FIXTURES=$explicit" >> $env:GITHUB_ENV
+          "SHARPSIGHT_TEST_SH_F03_FIXTURES=$compatibility" >> $env:GITHUB_ENV
+      - name: Generate Wheel fixtures
+        if: matrix.shard == 'ui-agent'
+        shell: pwsh
+        run: |
+          $wheel = Join-Path $env:RUNNER_TEMP 'wheel-fixtures'
+          ./tests/Fixtures/build-wheel-fixtures.ps1 -ArtifactsPath $wheel
+          "SHARPSIGHT_WHEEL_FIXTURES=$wheel" >> $env:GITHUB_ENV
+      - name: Generate Binding diagnostics fixtures
+        if: matrix.shard == 'ui-agent'
+        shell: pwsh
+        run: |
+          $fixtures = Join-Path $env:RUNNER_TEMP 'binding-diagnostics-fixtures'
+          ./tests/Fixtures/build-binding-diagnostic-fixtures.ps1 -ArtifactsPath $fixtures
+          "SHARPSIGHT_BINDING_FIXTURES=$fixtures" >> $env:GITHUB_ENV
+      - name: Generate NuGet visual diagnostics fixtures
+        if: matrix.shard == 'ui-agent'
+        shell: pwsh
+        run: |
+          $fixtures = Join-Path $env:RUNNER_TEMP 'nuget-visual-fixtures'
+          $work = Join-Path $env:RUNNER_TEMP 'nuget-visual-build'
+          ./tests/Fixtures/build-nuget-visual-fixtures.ps1 -ArtifactsPath $fixtures -WorkPath $work
+          "SHARPSIGHT_NUGET_FIXTURES=$fixtures" >> $env:GITHUB_ENV
       - name: Test (${{ matrix.shard }})
+        if: matrix.shard != 'startup-hook'
         run: dotnet test --project tests/DotNetDebuggerMcp.Tests/DotNetDebuggerMcp.Tests.csproj -c Release -- ${{ matrix.filters }}
+      - name: Test WPF runtime object inspection
+        if: matrix.shard == 'ui-agent'
+        run: dotnet test --project tests/SharpSight.Agent.Wpf.Tests/SharpSight.Agent.Wpf.Tests.csproj -c Release -- --filter-class SharpSight.Agent.Wpf.Tests.WpfRuntimeObjectTests --filter-class SharpSight.Agent.Wpf.Tests.WpfWaitSampleTests
+      - name: Test NuGet visual diagnostics matrix
+        if: matrix.shard == 'ui-agent'
+        run: dotnet test --project tests/DotNetDebuggerMcp.Tests/DotNetDebuggerMcp.Tests.csproj -c Release -- --filter-method 'DotNetDebuggerMcp.Tests.UiVisualDiagnosticsMatrixTests.实际NuGet接入五版本保持视觉诊断被动且证据完整*'
+      - name: Test Startup Hook with shared artifacts
+        if: matrix.shard == 'startup-hook'
+        shell: pwsh
+        run: dotnet test --project tests/DotNetDebuggerMcp.Tests/DotNetDebuggerMcp.Tests.csproj -c Release --artifacts-path "$env:SHARPSIGHT_TEST_SH_F03_FIXTURES" -- ${{ matrix.filters }}
+      - name: Test Startup Hook visual diagnostics matrix
+        if: matrix.shard == 'startup-hook'
+        shell: pwsh
+        run: dotnet test --project tests/DotNetDebuggerMcp.Tests/DotNetDebuggerMcp.Tests.csproj -c Release --artifacts-path "$env:SHARPSIGHT_TEST_SH_F03_FIXTURES" -- --filter-method 'DotNetDebuggerMcp.Tests.UiVisualDiagnosticsMatrixTests.StartupHook接入五版本保持视觉诊断被动且证据完整*'
+
+  # 源码静态护栏（原生物理输入 API / 已移除的旧框架依赖回潮）：纯文本扫描 src/，与测试分片解耦、全 CI 只跑一次
+  static-guards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Source guards
+        shell: pwsh
+        run: ./scripts/verify-source-guards.ps1
 
   test-lib:
     # 库级测试（反编译/文档服务；含「反编译后不残留依赖程序集句柄」回归护栏 AssemblyFileHandleTests）
@@ -69,11 +136,13 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File tests/Fixtures/generate-testdata.ps1
       - name: Test (Decompiler)
         run: dotnet test --project tests/DotNetDebugger.Decompiler.Tests/DotNetDebugger.Decompiler.Tests.csproj -c Release
+      - name: Test (Agent IPC)
+        run: dotnet test --project tests/SharpSight.Agent.Core.Tests/SharpSight.Agent.Core.Tests.csproj -c Release
 
   release:
     # 仅版本标签（v*）时打包并发布；需全部分片测试通过
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test-host, test-lib]
+    needs: [static-guards, test-host, test-lib]
     runs-on: windows-latest
     permissions:
       contents: write # 创建 GitHub Release 并上传 nupkg 资产
@@ -113,6 +182,10 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF -replace '^refs/tags/v', ''
           dotnet pack src/DotNetDebuggerMcp/DotNetDebuggerMcp.csproj -c Release --no-build -o artifacts "-p:PackageReleaseNotes=https://github.com/Just-Silver/DotNetDebuggerMcp/releases/tag/v$tag"
+          # 两个 UI 框架的运行时 Agent 包可独立安装；与其依赖的 Core 一起发布。
+          dotnet pack src/SharpSight.Agent.Core/SharpSight.Agent.Core.csproj -c Release -o artifacts
+          dotnet pack src/SharpSight.Agent.Wpf/SharpSight.Agent.Wpf.csproj -c Release -o artifacts
+          dotnet pack src/SharpSight.Agent.Avalonia/SharpSight.Agent.Avalonia.csproj -c Release -o artifacts
 
       # OIDC 交换出短期 NuGet API 密钥（有效期 1 小时，勿提前获取）
       - name: NuGet login (OIDC -> temp API key)
@@ -124,10 +197,20 @@ jobs:
       - name: NuGet push
         shell: pwsh
         run: |
-          $nupkg = Get-ChildItem artifacts/*.nupkg | Select-Object -First 1
           # --skip-duplicate：重跑/重发时服务端已收录同版本不再以 409 失败（发布可幂等重试）。
           # --timeout 600：nuget.org 慢或降级恢复期单次上传可能超默认 300s（曾实测 43773ms 后读响应中断）。
-          dotnet nuget push $nupkg.FullName --api-key ${{ steps.login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate --timeout 600
+          # 先推 Core（Wpf/Avalonia 依赖它），再推两个 Agent 包，最后推宿主（依赖 Core）。
+          $nupkgs = Get-ChildItem artifacts/*.nupkg | Sort-Object {
+            switch -Wildcard ($_.Name) {
+              'SharpSight.Agent.Core*' { 0 }
+              'SharpSight.Agent.Wpf*' { 1 }
+              'SharpSight.Agent.Avalonia*' { 2 }
+              default { 3 }
+            }
+          }
+          foreach ($nupkg in $nupkgs) {
+            dotnet nuget push $nupkg.FullName --api-key ${{ steps.login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate --timeout 600
+          }
 
       # NuGet 发布成功后创建 GitHub Release：正文复用 CHANGELOG 当前版本段，资产携带 nupkg，正式版（不标记 prerelease）
       - name: Create GitHub Release

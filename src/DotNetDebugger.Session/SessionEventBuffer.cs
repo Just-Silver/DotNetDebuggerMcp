@@ -13,7 +13,8 @@ public sealed class SessionEventBuffer : IAsyncDisposable
     private readonly object _gate = new();
     private DebugSessionState _state = DebugSessionState.None;
     private StopContext? _lastStop;
-    private CancellationTokenSource _cts = new();
+    private readonly CancellationTokenSource _cts = new();
+    private readonly CancellationToken _lifetimeToken;
     private Task? _consumer;
     private int _disposed;
     private int _skippedExceptionCount;
@@ -23,6 +24,8 @@ public sealed class SessionEventBuffer : IAsyncDisposable
     private int _conditionFailedCount;
     private int _lastConditionFailedBreakpointId;
     private string? _lastConditionFailedError;
+
+    public SessionEventBuffer() => _lifetimeToken = _cts.Token;
 
     /// <summary>trace 轨迹环形上限（条）：超出丢最旧（进程内轨迹，防 token 失控）。</summary>
     public const int MaxTraces = 100;
@@ -98,22 +101,29 @@ public sealed class SessionEventBuffer : IAsyncDisposable
     public const int MaxHistory = 500;
 
     private readonly Queue<DebugEvent> _history = new();
+    private long _historyEvictedCount;
 
     /// <summary>事件历史快照（旧→新；debug_timeline 事件源）。</summary>
-    public IReadOnlyList<DebugEvent> SnapshotHistory()
+    public IReadOnlyList<DebugEvent> SnapshotHistory() => SnapshotHistory(out _);
+
+    /// <summary>同一时点的历史快照和已淘汰的全部事件数。</summary>
+    public IReadOnlyList<DebugEvent> SnapshotHistory(out long evictedCount)
     {
-        lock (_gate) return _history.ToArray();
+        lock (_gate)
+        {
+            evictedCount = _historyEvictedCount;
+            return _history.ToArray();
+        }
     }
 
     /// <summary>后台消费事件流（生产路径；fire-and-forget，语义同现状）。</summary>
     public void Start(DebugSession session)
     {
-        _cts = new CancellationTokenSource();
         _consumer = Task.Run(async () =>
         {
             try
             {
-                await foreach (var e in session.Events.WithCancellation(_cts.Token))
+                await foreach (var e in session.Events.WithCancellation(_lifetimeToken))
                 {
                     OnEvent(e);
                 }
@@ -130,15 +140,17 @@ public sealed class SessionEventBuffer : IAsyncDisposable
     }
 
     /// <summary>
-    /// 等待进程到达停点（Stopped）或退出（Exited）。已处终态立即返回当前停点快照；
-    /// 否则订阅 SnapshotChanged 等待，超时/取消按「放弃等待」返回 null（调用方读 CurrentState 给提示）。
+    /// 等待进程到达停点（Stopped）、退出（Exited）或会话断开（Detached——终态，防断开后干等到超时）。
+    /// 已处终态立即返回当前停点快照；否则订阅 SnapshotChanged。超时或事件缓冲关闭返回 null。
+    /// 取消显式传播 <see cref="OperationCanceledException"/>，与超时 null 区分——debug_wait 据此不把客户端取消误报成「等待未停」。
     /// </summary>
     public async Task<StopContext?> WaitForStopAsync(TimeSpan timeout, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnSnapshot(DebugSessionState state, StopContext? _)
         {
-            if (state is DebugSessionState.Stopped or DebugSessionState.Exited)
+            if (state is DebugSessionState.Stopped or DebugSessionState.Exited or DebugSessionState.Detached)
                 tcs.TrySetResult();
         }
         SnapshotChanged += OnSnapshot;
@@ -146,18 +158,17 @@ public sealed class SessionEventBuffer : IAsyncDisposable
         {
             lock (_gate)
             {
-                if (_state is DebugSessionState.Stopped or DebugSessionState.Exited)
+                if (_lifetimeToken.IsCancellationRequested) return null;
+                if (_state is DebugSessionState.Stopped or DebugSessionState.Exited or DebugSessionState.Detached)
                     return _lastStop;
             }
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var winner = await Task.WhenAny(tcs.Task, Task.Delay(timeout, linkedCts.Token)).ConfigureAwait(false);
-            if (winner != tcs.Task) return null; // 超时或外部取消：放弃等待
+            using var closed = _lifetimeToken.Register(() => tcs.TrySetResult());
+            try { await tcs.Task.WaitAsync(timeout, ct).ConfigureAwait(false); }
+            catch (TimeoutException) { return null; }
+            ct.ThrowIfCancellationRequested();
+            if (_lifetimeToken.IsCancellationRequested) return null;
             lock (_gate)
-                return _state is DebugSessionState.Stopped or DebugSessionState.Exited ? _lastStop : null;
-        }
-        catch (OperationCanceledException)
-        {
-            return null;
+                return _state is DebugSessionState.Stopped or DebugSessionState.Exited or DebugSessionState.Detached ? _lastStop : null;
         }
         finally
         {
@@ -185,7 +196,7 @@ public sealed class SessionEventBuffer : IAsyncDisposable
                     {
                         _state = DebugSessionState.Stopped;
                         _lastStop = new StopContext(e.UtcTimestamp, e.Kind, bp.ThreadId, bp.TopFrame,
-                            $"breakpoint {bp.BreakpointId}", bp.BreakpointId);
+                            $"breakpoint {bp.BreakpointId}", bp.BreakpointId, StopSerial: bp.StopSerial);
                     }
                 }
                 break;
@@ -195,7 +206,8 @@ public sealed class SessionEventBuffer : IAsyncDisposable
                     lock (_gate)
                     {
                         _state = DebugSessionState.Stopped;
-                        _lastStop = new StopContext(e.UtcTimestamp, e.Kind, sc.ThreadId, sc.TopFrame, sc.Reason);
+                        _lastStop = new StopContext(e.UtcTimestamp, e.Kind, sc.ThreadId, sc.TopFrame, sc.Reason,
+                            StopSerial: sc.StopSerial);
                     }
                 }
                 break;
@@ -206,7 +218,7 @@ public sealed class SessionEventBuffer : IAsyncDisposable
                     {
                         _state = DebugSessionState.Stopped;
                         _lastStop = new StopContext(e.UtcTimestamp, e.Kind, ex.ThreadId, ex.TopFrame,
-                            $"exception {ex.ExceptionType}", Message: ex.Message);
+                            $"exception {ex.ExceptionType}", Message: ex.Message, StopSerial: ex.StopSerial);
                     }
                 }
                 break;
@@ -272,14 +284,19 @@ public sealed class SessionEventBuffer : IAsyncDisposable
         lock (_gate)
         {
             _history.Enqueue(e);
-            while (_history.Count > MaxHistory) _history.Dequeue();
+            while (_history.Count > MaxHistory)
+            {
+                _history.Dequeue();
+                _historyEvictedCount++;
+            }
         }
     }
 
     private static bool IsHistoryKind(DebugEventKind k) => k is
         DebugEventKind.SessionStateChanged or DebugEventKind.BreakpointHit or
         DebugEventKind.StepCompleted or DebugEventKind.ExceptionHit or
-        DebugEventKind.ExceptionSkipped or DebugEventKind.TraceHit or DebugEventKind.EngineLog;
+        DebugEventKind.ExceptionSkipped or DebugEventKind.ExceptionObserved or
+        DebugEventKind.TraceHit or DebugEventKind.EngineLog;
 
     public async ValueTask DisposeAsync()
     {

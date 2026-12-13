@@ -183,9 +183,10 @@ public class DotNetDebuggerMcpCmd
     public bool Check { get; }
 
     /// <summary>
-    /// 一次性调试场景：启动并附加目标可执行程序（配合 -dbg-bp/-dbg-offset）。
+    /// 一次性调试场景：启动并附加目标可执行程序（配合 -dbg-bp/-dbg-offset）。目标路径含空格时加引号；
+    /// 需要目标参数时把参数一并写在 -dbg 值里（交给 Session 的启动计划统一解析）。
     /// </summary>
-    [Option("-dbg <exe>", "一次性调试场景：启动并附加目标可执行程序（配合 -dbg-bp/-dbg-offset，供手动验证动态调试引擎）。", CommandOptionType.SingleValue)]
+    [Option("-dbg <exe>", "一次性调试场景：启动并附加目标可执行程序（配合 -dbg-bp/-dbg-offset；路径含空格加引号，目标参数可直接跟在后面）。", CommandOptionType.SingleValue)]
     public string DebugTarget { get; } = null!;
 
     /// <summary>
@@ -199,13 +200,6 @@ public class DotNetDebuggerMcpCmd
     /// </summary>
     [Option("-dbg-offset <n>", "断点 IL offset（配合 -dbg/-dbg-bp，默认 0）。", CommandOptionType.SingleValue)]
     public int DebugBreakpointOffset { get; } = 0;
-
-    /// <summary>
-    /// 只启用列出的能力族（白名单，逗号分隔：decompile/debug/ui/screenshot）。缺省不传 = 启用全部；显式传空串 = 只启用反编译。
-    /// **反编译恒启用、不可关闭**。只作用于 MCP 面（工具注册 + 握手注入），CLI 执行路径不受影响。
-    /// </summary>
-    [Option("--features <list>", "只启用列出的能力族（白名单，逗号分隔：decompile/debug/ui/screenshot）；未列出的族不注册。缺省=全部启用，显式空串=仅反编译。反编译恒启用、无法关闭。仅作用于 MCP 面，CLI 参数不受影响。也可用环境变量 " + FeatureFlags.EnvVar + "。", CommandOptionType.SingleValue)]
-    public string Features { get; } = null!;
 
     /// <summary>
     /// 版本号文本（由 -v/--version 触发输出），与 NuGet 包版本保持一致。
@@ -296,17 +290,16 @@ public class DotNetDebuggerMcpCmd
     }
 
     /// <summary>
-    /// 组装握手期注入 <c>ServerInstructions</c> 的上下文文本：Markdown 功能简介（<see cref="HandshakeText.Build"/>，按**已启用
-    /// 能力族**拼装服务器简介/何时使用/使用约定三块）与更新报告（非空时空行分隔追加，「## 更新状态」段自带标题）拼接。
+    /// 组装握手期注入 <c>ServerInstructions</c> 的上下文文本：固定 Markdown 功能简介（四族恒全量、不按开关裁剪）
+    /// 与更新报告（非空时空行分隔追加，「## 更新状态」段自带标题）拼接。
     /// 工作目录不再注入——客户端环境已在系统上下文中提供，简介的使用约定段仅提示相对路径基于当前工作目录。
     /// </summary>
-    /// <param name="enabled">已启用的能力族（未启用族不进简介）。</param>
     /// <param name="updateReport">
     /// 更新报告文本（由 <see cref="EnvironmentChecker.BuildHandshakeText"/> 得到，可为空）。
     /// </param>
-    /// <returns>注入文本；族与报告都为空时返回空串。</returns>
-    internal static string BuildServerInstructions(FeatureFamily enabled, string? updateReport)
-        => HandshakeText.Build(enabled, updateReport);
+    /// <returns>注入文本；简介恒在，无更新记录时不含更新段。</returns>
+    internal static string BuildServerInstructions(string? updateReport)
+        => HandshakeText.Build(updateReport);
 
     /// <summary>
     /// 默认执行：未指定业务参数（-a 或 -c）时启动 MCP 服务器；否则以命令行模式执行并输出结果。
@@ -323,8 +316,11 @@ public class DotNetDebuggerMcpCmd
             }
             var tokenText = DebugBreakpointToken.Replace("0x", "", StringComparison.OrdinalIgnoreCase);
             var token = int.Parse(tokenText, System.Globalization.NumberStyles.HexNumber);
-            return await DebugCliRunner.RunAsync(DebugTarget, token, DebugBreakpointOffset,
-                Path.GetDirectoryName(Path.GetFullPath(DebugTarget)), TimeoutSeconds, CancellationToken.None);
+            // 目标可能是「可执行文件 + 参数」：路径存在时补引号保护空格，其余原样交给 Session 的启动计划
+            // （旧实现对整串做 Path.GetFullPath，带引号/带参数时会解析失败）。工作目录交给启动计划按目标推导。
+            var commandLine = File.Exists(DebugTarget) ? $"\"{DebugTarget}\"" : DebugTarget;
+            return await DebugCliRunner.RunAsync(commandLine, token, DebugBreakpointOffset,
+                workingDirectory: null, TimeoutSeconds, CancellationToken.None);
         }
 
         if (!string.IsNullOrEmpty(Assembly) || Check)
@@ -338,13 +334,6 @@ public class DotNetDebuggerMcpCmd
             return 0;
         }
 
-        var (features, featuresError) = FeatureFlags.Resolve(Features, Environment.GetEnvironmentVariable(FeatureFlags.EnvVar));
-        if (featuresError is not null)
-        {
-            Console.Error.WriteLine(featuresError);
-            return 1;
-        }
-
         var builder = Host.CreateApplicationBuilder(Array.Empty<string>());
         // stdout 只承载 MCP 协议消息：Host 默认注册的 Console 日志写 stdout，会与 JSON-RPC 响应
         // 在并发下交错撕坏协议帧，导致客户端永远等不到响应。这里清掉默认提供者后把全部日志显式路由到 stderr。
@@ -352,7 +341,7 @@ public class DotNetDebuggerMcpCmd
         builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
         // 握手期先执行更新检查（报告 DotNetDebuggerMcp 是否有新版本），状态由 StatusReport 会话内缓存、与 CLI -c 同源；
         // 同步读磁盘缓存，无有效检查记录时返回空报告（不注入）。有新版本时注入文本带明确指令，要求 agent 在会话开始的回复中 主动告知用户并提供升级命令（陈述句会被 agent
-        // 当作背景信息而不转述）；已是最新时仅注入状态行。 握手期始终注入 server 工作目录供相对路径（assembly/outputDir）解析，另附更新报告。
+        // 当作背景信息而不转述）；已是最新时仅注入状态行。
         string report;
         try
         {
@@ -363,19 +352,59 @@ public class DotNetDebuggerMcpCmd
         {
             report = ""; // 更新检查异常不阻断 MCP 启动：降级为不注入提示，核心反编译功能不受影响
         }
-        var serverInstructions = BuildServerInstructions(features, report);
+        var serverInstructions = BuildServerInstructions(report);
         builder.Services.AddMcpServer(o =>
         {
             if (!string.IsNullOrEmpty(serverInstructions)) o.ServerInstructions = serverInstructions;
         })
-        // 按启用能力族注册工具：未启用的族根本不进工具目录（agent 看不到、也调不到）。CLI 路径不经此处。
-        // 必须显式转 IEnumerable<Type>：否则泛型重载 WithTools<TToolType>(TToolType) 以恒等转换胜出，
-        // 把类型列表当成「工具实例集合」→ 静默注册 0 个工具、tools/list 无 handler（2026-10-15 实证）。
-        .WithStdioServerTransport().WithTools((IEnumerable<Type>)ToolFeatureRegistry.EnabledToolTypes(features));
-        // 后台 fire-and-forget 预检（TTL/退避内不联网）：刷新 NuGet 磁盘缓存供下一次会话使用，不 await 以免阻塞启动
-        _ = AppServices.Updater.RefreshIfStaleAsync();
-        var mcpTask = builder.Build().RunAsync();
-        await mcpTask;
-        return 0;
+        // SDK 原生按程序集注册全部 [McpServerToolType]：服务端能力族裁剪已移除，所有正常能力统一注册。
+        .WithStdioServerTransport().WithToolsFromAssembly();
+        // 启动期后台预检（TTL/退避内不联网）：刷新 NuGet 磁盘缓存供下一次会话使用，不 await 以免阻塞启动；
+        // 异常在任务内部观察，不留下无人持有的未观察任务。
+        _ = RefreshUpdateCacheAsync();
+        try
+        {
+            await builder.Build().RunAsync();
+            return 0;
+        }
+        finally
+        {
+            // 宿主退出（stdin EOF、取消或异常）必须释放进程级所有权：调试会话先断开（不杀目标），
+            // 缓存停止后台计时器。RuntimeEvidence.History 是每进程 in-memory 历史，随进程退出释放。
+            await ReleaseHostResourcesAsync();
+        }
+    }
+
+    /// <summary>
+    /// 启动期后台刷新 NuGet 磁盘缓存（TTL/退避内不联网），异常在此观察并静默降级，避免未观察任务。
+    /// </summary>
+    private static async Task RefreshUpdateCacheAsync()
+    {
+        try
+        {
+            await AppServices.Updater.RefreshIfStaleAsync();
+        }
+        catch
+        {
+            // 后台预检失败不影响 MCP 会话：下一次会话或 CLI -c 会再次尝试。
+        }
+    }
+
+    /// <summary>
+    /// 释放宿主持有的进程级资源：调试会话管理器与反编译缓存。缓存只可重算，退出即释放；
+    /// 运行时证据历史无需持久化。
+    /// </summary>
+    private static async Task ReleaseHostResourcesAsync()
+    {
+        try
+        {
+            await DebugSessionService.Manager.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            // 退出路径不再抛：如实报告释放失败原因，避免掩盖已完成的退出。
+            Console.Error.WriteLine($"释放调试会话失败：{ex.Message}");
+        }
+        AppServices.Cache.Dispose();
     }
 }

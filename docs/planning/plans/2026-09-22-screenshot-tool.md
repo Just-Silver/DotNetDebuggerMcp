@@ -1,5 +1,7 @@
 # screenshot 截图工具实现计划（2026-09-22）
 
+> **已被 D35 取代（2026-12-07）**：WGC/GDI、桌面/显示器/前台/外部窗口截图与 `SharpSight.Capture` 不再实施；仅保留已注入 Agent 的 WPF/Avalonia 原生窗口/元素截图。本文仅保留为历史记录，不得按本文实施。
+>
 > 来源 spec（三轮审查冻结，commit `646854d`）：`docs/planning/specs/2026-09-22-screenshot-tool-design.md`
 > 执行方式：7 个任务（T1-T7）顺序执行，每任务独立可验收、独立中文 commit、TDD（先写测试跑失败，再实现跑过）。
 > 本计划代码段均为可直接落盘的实现：WGC 段（T5）是 2026-09-22 spike 实测跑通版本（UiSampleApp 762×552 → PNG 24KB 验证通过）；`CallToolResult`/`ImageContentBlock` API 是从本机 ModelContextProtocol 2.2.0 DLL 反射核实的。

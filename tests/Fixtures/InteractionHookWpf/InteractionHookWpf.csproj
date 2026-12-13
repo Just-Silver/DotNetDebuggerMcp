@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <FixtureFramework Condition="'$(FixtureFramework)' == ''">net8.0-windows</FixtureFramework>
+    <TargetFramework>$(FixtureFramework)</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>WpfInteractionSample</AssemblyName>
+    <RootNamespace>WpfInteractionSample</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../InteractionWpfSample/WindowBuilder.cs" Link="WindowBuilder.cs" />
+    <Compile Include="../InteractionProbes/WpfInteractionProbes.cs" Link="InteractionProbes/WpfInteractionProbes.cs" />
+  </ItemGroup>
+</Project>

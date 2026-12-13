@@ -1,5 +1,7 @@
 # Spec · agent 使用反馈修复（P1–P7）
 
+> **部分已被 D35 取代（2026-12-07）**：本文基于外部 UIA/物理输入时期；`SharpSight.UiAutomation`、`clickPoint`、UIA 客户端释放、失焦提交等路径已整体移除，WPF/Avalonia 统一走进程内 Agent；其余修复结论保留为历史记录。
+>
 > 状态：**已拍板/待实施**（2026-10-15 用户 review + builder check 复核后定案，见 §3 拍板记录；§7 待定项已全部落定）。
 > 来源：`docs/planning/2026-10-11-agent-usage-feedback.md`（一次真实 WPF「卡死」排查实录，含逐条复现原文）。
 > 关联：`docs/planning/specs/2026-09-10-u1a-uia-only-ui-automation.md`（U1A「全 UIA 语义、零物理输入」定位——本 spec **局部解冻**，见 §3/P3）；`docs/planning/specs/2026-09-05-overview-design.md`（总览）。

@@ -6,6 +6,57 @@
 
 本文件面向包使用者（agent 与 CLI 用户），只记录使用者可见的变更（新功能、行为变化、破坏性变更、可感知的修复、默认值/参数描述变化）；内部重构、实现细节、测试改动等一律不记录，请查阅 git 提交历史。
 
+## [Unreleased]
+
+### Breaking
+
+- **MCP 工具合同**。宿主与 Client 使用官方 C# SDK 2.4.1，工具目录和输入绑定由 SDK 生成。移除能力族裁剪。`ui_wait` 使用原生 JSON 标量，`debug_launch.commandLine`、`debug_attach.processId`、`debug_session.action` 和 `debug_set` 的路径及值按必填项公开。
+- **调试数据披露**。调试结果保留可观察的应用原值。IPC 自身凭证与命令票据继续由相应边界保护。
+
+- **UI 调试与截图仅支持 WPF/Avalonia 进程内 Agent（D35）**：移除外部 UIA、系统物理输入及桌面/显示器/前台/外部窗口截图，删除 `SharpSight.UiAutomation`、FlaUI/`Interop.UIAutomationClient`、`SharpSight.Capture` 依赖，不保留 `backend`、`allowPhysicalInput`、`clickPoint`、`allowDesktopFallback` 参数。纯 CLR 调试和反编译不要求 Agent。
+- **交互语义与协议**。移除 `ui_action` 的 `pointer-events`。`raise-click` 提供单次 Click 路由事件。Avalonia 的 `ui_wheel_event` 需要同实例的 `expectedHit`。宿主和 Agent 均使用 IPC v7。
+
+### Added
+
+- **运行时证据历史**。`runtime_history` 从宿主有界内存按目标实例查询结构化证据索引和原件。历史随宿主退出释放。
+
+- **运行时框架日志**。`ui_runtime_logs` 显式启停并查询每个 Agent 实例的有界历史，支持级别、类别、来源、文本、时间和游标筛选，结果报告历史淘汰。WPF 观察公开 `PresentationTraceSources` 实际送达的事件，Avalonia 观察实际送达应用 `Logger.Sink` 的记录。采集沿用应用日志配置。
+- **UI 条件等待**。`ui_wait` 支持控件出现、消失、属性精确相等及相对真实基线变化。只有完整全根扫描的零匹配才能确认消失。等待输出末次样本并区分已知未满足、Unknown、取消、目标失效和进程退出。
+- **CLR 异常阶段观察**。`debug_exceptions(action=observe|unobserve|status)` 提供独立于 first-chance 停点过滤的阶段记录与查询。捕获 500 条后自动停止。`debug_timeline` 新增 `kind=obs`，状态和时间线会报告事件历史淘汰。
+- **运行时对象与命令诊断**。`ui_datacontext` 按节点读取控件与父级 DataContext 证据并给出可下钻的对象引用；`ui_object_inspect`/`ui_object_read` 在节点与对象引用间二选一，检查成员结构与按路径读值（默认非求值，显式 `path`/`field` 才读成员）；`ui_object_watch` 有界观察属性/DataContext 变化并保留退订状态约定。`ui_command_inspect` 默认只发现命令槽，`canExecute`/`prepareExecution` 显式开启才调用 `CanExecute` 或准备一次性票据（约 1 分钟、每实例 64 张、每次消费均取走票据）；节点命令执行前核对控件及路由目标仍在原 UI 根，`CanExecute` 后再核对关联，已脱树或迁移的目标不调用 `Execute`。显式 Getter/`CanExecute` 可能有业务副作用；`TicketUnavailable` 只确认本次未调用 `Execute`，`OutcomeUnknown` 先独立核验业务状态，不自动重签执行；新票据不保证业务幂等。`ui_command_execute` 的 `instance` 必填（票据前缀与实例不一致拒绝发送）。原始 `path`/`property`/`scalar` 与票据不写入宿主日志；`Dispatched` 后用 `ui_get/ui_wait` 核验；旧 Agent 返回 `Unsupported`。
+- **绑定与属性诊断**。`ui_binding_inspect` 按节点及框架属性检查绑定、有效值来源和公开验证错误，支持显式检查当前 DataContext 的 CLR 路径。`ui_binding_update` 可分别请求源或目标更新，`ui_property_watch` 可有界追踪有效值变化。WPF 与 Avalonia 保留各自原生证据，无法确认的实际源及状态显示 `Unknown`。
+- **运行期间的绑定错误历史**。`ui_binding_errors` 可启停采集、查询通道状态、按目标筛选和按游标增量读取。错误详情按结构化字段记录。历史不随控件绑定恢复而清除，只保留当前 Agent 实例的有界记录。
+- **CLR 断开调试**。消除附加后立即断开时可能出现的 `CORDBG_E_PROCESS_NOT_SYNCHRONIZED`，目标应用在成功断开后继续运行。
+- **Startup Hook 自动接入（WPF / Avalonia）**：`ui_launch` 普通启动，或 `debug_launch(agent=true)` 随 CLR 调试启动，无需改动、重编译目标项目；保留显式 NuGet 接入。Avalonia 11.3 与 12.x 共用 Agent，不替换应用的框架依赖。
+- **运行时 Agent（WPF / Avalonia）**：新增 NuGet 包 `SharpSight.Agent.Wpf`、`SharpSight.Agent.Avalonia`（及共享 `SharpSight.Agent.Core`）。应用显式调用 `UseSharpSightAgent()` 后，`ui_find`/`ui_action`/`ui_input`/`ui_get`/`ui_wait` 自动优先走**进程内**框架能力：读视觉树/属性/数据绑定、执行 AutomationPeer/`ICommand`/路由事件、原生离屏截图。不移动系统光标、不切换前台；WPF `UpdateSourceTrigger=LostFocus` 的绑定通过 `BindingExpression.UpdateSource()` 提交，不依赖失焦。
+- **`ui_instances` 工具**：列出已注入 Agent 的应用实例（pid/进程名/框架/窗口标题）；多实例用 `instance=pid` 精确指定，避免串线。
+- **精确动作目标**。`ui_action` 支持 `ui_find` 返回的实例节点引用 `node`，实时定位与动作共享截止。`verb=command` 可选 `commandName` 并在命令返回后报告 `ExecuteReturned`。`ui_get what=binding` 读取绑定及校验信息。
+- **`screenshot(mode=window|element)` 对已注入应用使用框架原生渲染**：支持窗口被遮挡、非前台、最小化时截到真实内容；`HwndHost`/`NativeControlHost` 等原生子表面可能空白，失败直接返回能力限制，不回退桌面截图。
+- **`ui_*` 与 CLR 调试暂停联动**：目标进程停在断点/异常时直接返回「请先 debug_continue」，不无限等待、不自动继续进程。
+- **进程内 IPC 执行结果**。请求带 `Id` 与绝对截止时间，支持排队及执行前取消、`Started` 中间响应和取消回执。结果无法确认时返回 `OutcomeUnknown`，由调用方先核验实际状态。`Dispatched` 表示已派发，业务完成仍需验证。
+- **实例身份改为 `InstanceId`**：每次启动生成随机 `InstanceId`（PID 仅作辅助），`ui_instances` 输出 `instance=<InstanceId>`；`instance` 参数接受 `InstanceId` 或 pid。显式 `instance` 未找到 Agent 时报错且**不回退**外部 UIA；`process` 与 `instance` 不一致时报错；token 不再作为实例搜索键。发现仅代表实例存在，不代表连接已验证；启动早期缺少发现证据不等同于未注入。
+- **`ui_find` 新增 `tree` 与 `allRoots`**：`tree=visual|logical|semantic`（semantic 过滤装饰元素），`allRoots=true` 枚举全部窗口/Popup/独立可视根；节点输出补充 `parent/depth/root/topLevel/tree`。
+- **`ui_hit_test` 只读命中测试**：WPF/Avalonia 都可按 `ui_find` 返回的节点引用查询局部坐标的实时命中；使用当前可视根，不派发事件或操作真实设备。
+- **Avalonia `ui_wheel_event`**。按局部坐标复核实际命中，与 `expectedHit` 一致时派发一次 `PointerWheelChanged` 并返回 `Dispatched`。返回根与实际命中，偏离时返回 `Rejected`。WPF 返回 `Unsupported`。
+- **自动接入诊断更准确**：区分等待、排队、初始化、失败及取消。对已有兼容依赖尝试原地复用，不重试应用自己的显式初始化失败；无法安全复用时明确报告跳过。支持 Avalonia 内置桌面生命周期中实际打开但未设置为 `MainWindow` 的窗口。
+- **前台/焦点显式授权**：`focus`/`windowstate` 及其他可能改变真实前台或键盘焦点的操作默认拒绝，需 `allowForegroundChange=true`；该授权不隔离业务代码副作用。`ui_input` 的**空字符串表示清空输入框**（是否允许由控件决定）。
+- **`screenshot` 能力边界**：Agent 原生截图失败时**不**降级到通用桌面截图（避免截到遮挡/错误窗口）；不再提供 `allowDesktopFallback`，也不提供 `screen`/`display`/`region`/`foreground`/`hwnd`/`clientArea`/`includeCursor`/`list-displays`/`list-windows`。原生子表面可能空白，结果返回明确限制。
+- **真实像素/颜色回归**：新增元素级截图与真实像素颜色断言（不只看文件大小/PNG 头），并修复元素截图受布局偏移影响导致整张透明的问题。
+- **IPC 执行状态保守判定（R2）**：一旦请求开始发送，未收到可信最终响应即返回 `OutcomeUnknown`（不再把「没读到 Started」当成未执行）；只有服务端明确确认未执行才返回 `NotExecuted`/`Expired`/`Canceled`。错误信息附带请求 Id，并提示先查询实际状态、不要直接重试。
+- **Dispatcher 取消生命周期修复（R2）**：排队中的 UI 操作在客户端超时/断线时能真正被 `Abort`；已开始执行的操作取消只表示停止等待，不再暗示业务已停止。
+- **授权统一（R2）**：`focus`/`windowstate` 等可能改变真实前台/键盘焦点的操作必须经过 `allowForegroundChange` 检查；不再有外部 UIA/物理输入路径需要单独授权。
+- **副作用 index 必须带 frameId（R2）**：`ui_action`/`ui_input` 用 index 定位时必须同时传 `ui_find` 的 `frameId`，旧序号不再被静默套用到新快照。
+- **截图显式实例与快照一致性（R2）**：`screenshot` 的 `instance` 优先参与 Agent 解析（仅给 instance 也能截图），与 processId/windowTitle 不一致会报错且不回退桌面；节点解析、frameId 校验与结果帧号使用同一份快照。
+- **实例缓存有界（R2）**：清理已退出实例的快照/已知实例记录，信号量缓存只在无人持有/等待时回收，重复启动不会无限增长。
+- **错误结果保留执行语义（R2）**：`AgentCallException` 的 Outcome 与请求 Id 在 MCP 输出中完整保留。
+- **IPC 资源限制（R2）**：握手读写受独立超时约束；已认证连接有空闲超时；响应写入有界等待；队列满立即拒绝；重复请求 Id/非法截止时间被拒绝；取消/断线时释放未出队请求的 CTS。
+
+### Changed
+
+- UI 自动化与截图仅支持已接入 Agent 的 WPF/Avalonia 进程；未接入进程不再走外部 UIA/桌面截图，已接入应用调用失败时也不回退。
+- 已注入应用的 `ui_find` 快照按 `InstanceId` 键控并带帧号；后续带筛选的 `ui_find` 会替换快照，旧 `index`/`frameId` 被明确拒绝，而不是静默套用到新快照。
+- 文档：新增运行时 Agent 设计 spec/实施计划；D35 将 UI 自动化与截图收敛为 Agent-only；RDP Child Session 路线按 D34 正式废弃（历史调研保留并标注）。
+
 ## [2.5.1] - 2026-10-26
 
 ### Fixed

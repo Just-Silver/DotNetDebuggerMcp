@@ -1,6 +1,7 @@
 using DotNetDebugger.Engine.Models;
 using DotNetDebugger.Session;
 using DotNetDebuggerMcp.Services;
+using DotNetDebuggerMcp.RuntimeHistory;
 using ModelContextProtocol.Server;
 using System.ComponentModel;
 using System.Text;
@@ -39,13 +40,11 @@ public static class DebugEvaluateTool
         try
         {
             var result = await ExpressionEvaluator.EvaluateAsync(active.Session, tid, expression, cancellationToken);
+            RuntimeEvidence.RecordClr(active, "clr-evaluate", expression, new { ThreadId = tid, Value = result });
             DebugSessionService.Manager.Actions.Log("debug_evaluate", expression, "ok");
 
-            // DB1：表达式级判定优先（末段标识符敏感即脱敏，防换名绕过），再按值内容形态；命中给占位符 + 单次提示
-            var (valueText, redacted) = SensitiveValueRedactor.RedactExpression(expression, result.Display);
-            var sb = new StringBuilder($"表达式: {expression} = {valueText}");
+            var sb = new StringBuilder($"表达式: {expression} = {result.Display}");
             if (result.TypeName is not null) sb.Append($"（{result.TypeName}）");
-            if (redacted) sb.Append($"（{SensitiveValueRedactor.Notice}）");
             if (result.Children is { Count: > 0 })
             {
                 foreach (var child in result.Children)
@@ -61,6 +60,7 @@ public static class DebugEvaluateTool
         {
             return ex.Message; // 引擎路径求值错误（段号/类型/可用字段）：同上
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             return $"求值失败：{ex.Message}";

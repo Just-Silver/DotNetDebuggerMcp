@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- SH-F03 冲突夹具：只引用当前 SharpSight.Agent.Core，但使用与宿主载荷不同 MVID 的 Core 构建
+       （脚本以独立 artifacts 路径 + 非确定性构建生成）。用于验证只声明不兼容 Core 时 Hook 明确拒绝，
+       不加载第二份 Core、不启动适配器、也不影响目标进程继续运行。 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>ShF03.WpfCoreMismatch</AssemblyName>
+    <RootNamespace>ShF03.WpfCoreMismatch</RootNamespace>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 独立构建路径 + 额外预处理器符号：即使启用确定性构建，也与宿主载荷的 Core 内容/MVID 不同。 -->
+    <ProjectReference Include="..\..\..\src\SharpSight.Agent.Core\SharpSight.Agent.Core.csproj"
+                      AdditionalProperties="DefineConstants=SHF03_CORE_MISMATCH" />
+    <Compile Include="../StartupHookCoreOnlyWpf/Program.cs" Link="Program.cs" />
+  </ItemGroup>
+
+</Project>

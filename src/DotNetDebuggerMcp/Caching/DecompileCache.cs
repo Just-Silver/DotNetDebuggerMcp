@@ -33,6 +33,14 @@ public sealed record CacheEntryInfo(string AssemblyPath, string Signature, long 
 public sealed record CacheStats(int EntryCount, long TotalBytes, long MaxBytes, long HitCount, long MissCount, IReadOnlyList<CacheEntryInfo> Entries);
 
 /// <summary>
+/// 缓存命中快照：行列表与随条目保存的诊断（当前为降级解析计数）。诊断按条目版本保存，
+/// 缓存命中时一并恢复，避免重复查询丢掉首次扫描才有的提示。
+/// </summary>
+/// <param name="Lines">反编译/元数据结果行列表。</param>
+/// <param name="Degraded">结果生成时的降级解析方法体计数（0 表示无降级）。</param>
+public sealed record CacheRecord(List<string> Lines, int Degraded);
+
+/// <summary>
 /// 反编译结果内存缓存（线程安全 LRU，总上限可配置，默认 <see cref="AppConfig.MaxCacheBytes"/>；固定 30 分钟滑动过期 + 5
 /// 分钟定时清理，空闲即回收，MCP 常驻场景下不长期占用）。key = 程序集绝对路径 + 文件指纹（mtime+size）+ 参数签名， 不同参数组合各自独立缓存；程序集更新后指纹变化，同路径同签名的旧条目自动清理。
 /// </summary>
@@ -82,7 +90,7 @@ public sealed class DecompileCache : IDisposable
         var absPath = Path.GetFullPath(assembly);
         // Windows 文件系统不区分大小写：归一化避免同文件因大小写差异产生两条缓存
         absPath = absPath.ToLowerInvariant();
-        return new CacheKey(absPath, FileFingerprint(absPath), signature);
+        return new CacheKey(absPath, FileFingerprint.Of(absPath), signature);
     }
 
     /// <summary>
@@ -90,7 +98,15 @@ public sealed class DecompileCache : IDisposable
     /// </summary>
     /// <param name="key">缓存键。</param>
     /// <returns>命中的行列表；未命中或已过期为 null。</returns>
-    public List<string>? Get(CacheKey key)
+    public List<string>? Get(CacheKey key) => GetRecord(key)?.Lines;
+
+    /// <summary>
+    /// 读取缓存条目快照（行列表 + 随条目保存的诊断）；未命中返回 null，命中即刷新 LRU 与滑动过期时间。
+    /// 需要恢复诊断（如降级解析计数）的调用方用它，其余调用方用 <see cref="Get"/> 只取行列表。
+    /// </summary>
+    /// <param name="key">缓存键。</param>
+    /// <returns>命中的条目快照；未命中或已过期为 null。</returns>
+    public CacheRecord? GetRecord(CacheKey key)
     {
         lock (_lock)
         {
@@ -111,7 +127,7 @@ public sealed class DecompileCache : IDisposable
             entry.LastAccess = now;
             _lru.Remove(entry.Node!);
             _lru.AddFirst(entry.Node!); // 命中即移到队首，供 LRU 使用
-            return entry.Lines;
+            return new CacheRecord(entry.Lines, entry.Degraded);
         }
     }
 
@@ -136,8 +152,9 @@ public sealed class DecompileCache : IDisposable
     /// 写入缓存条目；同 key 覆盖，程序集更新旧条目清理，过期条目清理，超限按 LRU 驱逐。
     /// </summary>
     /// <param name="key">缓存键。</param>
-    /// <param name="lines">反编译结果行列表。</param>
-    public void Put(CacheKey key, List<string> lines)
+    /// <param name="lines">反编译/元数据结果行列表。</param>
+    /// <param name="degraded">随条目保存的诊断（降级解析方法体计数），命中时可经 <see cref="GetRecord"/> 恢复。</param>
+    public void Put(CacheKey key, List<string> lines, int degraded = 0)
     {
         lock (_lock)
         {
@@ -147,6 +164,7 @@ public sealed class DecompileCache : IDisposable
                 _totalBytes -= entry.TotalBytes;
                 _lru.Remove(entry.Node!);
                 entry.Lines = lines;
+                entry.Degraded = degraded;
                 entry.TotalBytes = OutputFormatter.CountBytes(lines);
                 entry.LastAccess = now;
                 _totalBytes += entry.TotalBytes;
@@ -154,7 +172,7 @@ public sealed class DecompileCache : IDisposable
             }
             else
             {
-                var newEntry = new CacheEntry { Lines = lines, TotalBytes = OutputFormatter.CountBytes(lines), LastAccess = now };
+                var newEntry = new CacheEntry { Lines = lines, Degraded = degraded, TotalBytes = OutputFormatter.CountBytes(lines), LastAccess = now };
                 newEntry.Node = _lru.AddFirst(key);
                 _map[key] = newEntry;
                 _totalBytes += newEntry.TotalBytes;
@@ -169,6 +187,25 @@ public sealed class DecompileCache : IDisposable
         }
     }
 
+    /// <summary>
+    /// 写回回源结果（生产回源路径专用）：仅当 key 的文件版本身份仍然成立且指纹可取时写入。
+    /// 防止两类陈旧写回：回源期间同路径文件被替换（旧版本键写进新内容）、指纹不可取（缓存无法区分版本）。
+    /// </summary>
+    /// <param name="key">回源开始时构造的缓存键。</param>
+    /// <param name="lines">反编译/元数据结果行列表。</param>
+    /// <param name="degraded">随条目保存的诊断（降级解析方法体计数）。</param>
+    /// <returns>已写入返回 true；版本已变化或指纹不可取返回 false（未写入）。</returns>
+    public bool TryPutCurrent(CacheKey key, List<string> lines, int degraded = 0)
+    {
+        var current = FileFingerprint.Of(key.AssemblyPath);
+        if (current.Length == 0 || !string.Equals(current, key.Fingerprint, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        Put(key, lines, degraded);
+        return true;
+    }
+
     /// <inheritdoc/>
     public void Dispose()
     {
@@ -178,25 +215,6 @@ public sealed class DecompileCache : IDisposable
             _disposed = true;
         }
         _timer?.Dispose();
-    }
-
-    /// <summary>
-    /// 文件指纹 = 最后修改时间 + 文件大小，用于判断程序集是否已更新。 dll 重新编译后 mtime/size 变化，指纹随之变化，旧缓存自动失效、重新反编译。
-    /// </summary>
-    /// <param name="absPath">程序集绝对路径。</param>
-    /// <returns>指纹字符串；文件不存在/不可读时为空串。</returns>
-    private static string FileFingerprint(string absPath)
-    {
-        try
-        {
-            var fi = new FileInfo(absPath);
-            if (!fi.Exists) return "";
-            return $"{fi.LastWriteTimeUtc.Ticks}:{fi.Length}";
-        }
-        catch
-        {
-            return ""; // 文件不存在/不可读时指纹为空，仅凭路径与参数区分
-        }
     }
 
     /// <summary>
@@ -263,6 +281,7 @@ public sealed class DecompileCache : IDisposable
     private sealed class CacheEntry
     {
         public List<string> Lines = null!;
+        public int Degraded;
         public long TotalBytes;
         public long Hits;
         public DateTimeOffset LastAccess;

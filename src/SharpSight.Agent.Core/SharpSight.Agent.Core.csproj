@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 运行时 Agent 的框架无关层：发现文件、命名管道协议、服务端与客户端。
+       不得引用 WPF/Avalonia 或 MCP 宿主。 -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>true</IsPackable>
+    <PackageId>SharpSight.Agent.Core</PackageId>
+    <Version>0.2.0</Version>
+    <Authors>Just-Silver</Authors>
+    <Description>SharpSight 运行时 Agent 的共享协议、实例发现与命名管道通信层（WPF/Avalonia Agent 共用）。</Description>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryUrl>https://github.com/Just-Silver/DotNetDebuggerMcp.git</RepositoryUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>UI automation;agent;named pipe;WPF;Avalonia</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SharpSight.Agent.Core.Tests" />
+    <InternalsVisibleTo Include="DotNetDebuggerMcp" />
+    <InternalsVisibleTo Include="DotNetDebuggerMcp.Tests" />
+  </ItemGroup>
+</Project>

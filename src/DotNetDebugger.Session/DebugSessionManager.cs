@@ -6,6 +6,34 @@ using DotNetDebugger.Session.Models;
 
 namespace DotNetDebugger.Session;
 
+/// <summary>
+/// 启动目标解析结果：调试启动与普通（非调试）启动共用同一套命令行/CWD/环境/输出重定向配置。
+/// <para><see cref="TargetAssemblyPath"/>：apphost 为目标 exe，<c>dotnet &lt;dll&gt;</c> 为目标 dll，
+/// 无法识别时 null（调用方不得据此假定运行时）。</para>
+/// </summary>
+public sealed record LaunchTargetPlan(
+    System.Diagnostics.ProcessStartInfo StartInfo,
+    string ExecutablePath,
+    string Arguments,
+    string? TargetAssemblyPath,
+    string EffectiveWorkingDirectory,
+    bool IsDotnetHost)
+{
+    /// <summary>
+    /// 启动后立即向目标 stdin 写端发送 EOF（关闭父侧写句柄）。未重定向 stdin 时子进程会继承宿主的
+    /// STD_INPUT 句柄（.NET Process 的 GetStdHandle 回退）——MCP server 的 stdin 承载协议帧，目标读输入
+    /// 会抢占协议数据；关闭写端让目标立即读到 EOF，与「stdout/stderr 独立排空」互补。
+    /// </summary>
+    public void CloseStandardInput(System.Diagnostics.Process process)
+    {
+        try { process.StandardInput.Close(); }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException)
+        {
+            // 未重定向（宿主改写 StartInfo）或进程已退出：没有可关闭的输入管道，不影响启动语义。
+        }
+    }
+}
+
 /// <summary>活动调试会话 = Engine DebugSession + 事件缓冲。</summary>
 public sealed class ActiveDebugSession : IAsyncDisposable
 {
@@ -22,7 +50,7 @@ public sealed class ActiveDebugSession : IAsyncDisposable
     /// <summary>目标进程 pid（launch=自起进程 Id；attach=入参 pid）。供宿主显示「目标 pid」。</summary>
     public int ProcessId { get; }
 
-    /// <summary>目标进程实际生效的工作目录（launch 会话：启动时解析的 wd，空默认=exe 所在目录；attach 会话无此概念=null）。供宿主报告。</summary>
+    /// <summary>目标进程实际生效的工作目录（launch 会话：启动时解析的 wd，空默认=目标 exe/dll 所在目录；attach 会话无此概念=null）。供宿主报告。</summary>
     public string? WorkingDirectory { get; }
 
     /// <summary>是否 attach 建立（attach 会话拿不到退出码、无输出捕获）。</summary>
@@ -31,9 +59,15 @@ public sealed class ActiveDebugSession : IAsyncDisposable
     /// <summary>launch 会话的目标退出码（进程退出后由 process.Exited 捕获）；attach 会话恒 null。</summary>
     public int? ExitCode { get; internal set; }
 
+    /// <summary>
+    /// 目标应用名（会话证据用）：launch 取启动规划的目标 dll/exe 名（<c>dotnet &lt;dll&gt;</c> 不落成 dotnet），
+    /// attach 取目标进程名；无法确定时 null。整段会话稳定，不触发目标代码。
+    /// </summary>
+    public string? ApplicationName { get; }
+
     internal ActiveDebugSession(DebugSession session, SessionEventBuffer buffer, AgentActionLog actions,
         ProcessOutputCapture? output = null, System.Diagnostics.Process? process = null, int processId = 0,
-        string? workingDirectory = null, bool isAttach = false)
+        string? workingDirectory = null, bool isAttach = false, string? applicationName = null)
     {
         Session = session;
         Buffer = buffer;
@@ -43,6 +77,7 @@ public sealed class ActiveDebugSession : IAsyncDisposable
         ProcessId = processId > 0 ? processId : (process?.Id ?? 0);
         WorkingDirectory = workingDirectory;
         IsAttach = isAttach;
+        ApplicationName = applicationName;
     }
 
     public async ValueTask DisposeAsync()
@@ -88,6 +123,13 @@ public sealed class DebugSessionManager : IAsyncDisposable
     private readonly object _gate = new();
     private ActiveDebugSession? _active;
 
+    /// <summary>
+    /// 生命周期互斥：把「读取/摘除/替换活动会话 + 引擎断开/终止/释放」串行化。
+    /// 这些操作跨 await（引擎命令在泵内异步执行），仅靠 <see cref="_gate"/> 无法阻止两个入口同时捕获同一会话
+    /// 而后重复释放；<c>TerminateAsync</c> 又需在取消未执行时保留书签，不能再靠「先摘除」抢占。
+    /// </summary>
+    private readonly SemaphoreSlim _lifecycle = new(1, 1);
+
     /// <summary>当前活动会话（无则 null）。</summary>
     public ActiveDebugSession? Active { get { lock (_gate) return _active; } }
 
@@ -104,7 +146,7 @@ public sealed class DebugSessionManager : IAsyncDisposable
         var session = await DebugSession.LaunchAsync(commandLine, timeoutSeconds * 1000, null,
             ExpressionConditionEvaluator.Instance, ct: ct,
             sourceLineResolver: SourceLineBreakpointResolver.Instance).ConfigureAwait(false);
-        return Activate(session, $"launch {commandLine}");
+        return await ActivateAsync(session, $"launch {commandLine}").ConfigureAwait(false);
     }
 
     /// <summary>附加到已运行进程。已有活动会话时**拒绝**（v1 单活动会话；请先 debug_session(action=disconnect/terminate)），
@@ -116,7 +158,8 @@ public sealed class DebugSessionManager : IAsyncDisposable
                 $"已有活动调试会话（pid={existing.ProcessId}）。同一时刻仅支持一个调试会话，请先 debug_session(action=disconnect) 或 debug_session(action=terminate) 后再附加。");
         var session = await DebugSession.AttachAsync(processId, ExpressionConditionEvaluator.Instance, ct: ct,
             sourceLineResolver: SourceLineBreakpointResolver.Instance).ConfigureAwait(false);
-        return Activate(session, $"attach pid={processId}", processId: processId, isAttach: true);
+        return await ActivateAsync(session, $"attach pid={processId}", processId: processId, isAttach: true,
+            applicationName: TryReadProcessName(processId)).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -124,103 +167,224 @@ public sealed class DebugSessionManager : IAsyncDisposable
     /// 回调时机=运行时初始化完成、Main 执行前）后立即 attach——进程停在 Main 前的初始同步点。
     /// 目标**无需自带启动延迟**（P9 以蹲守替换旧「固定等 1s」延迟窗口）；attach 后 agent 从容设断点
     /// （模块未加载登记 pending，加载后自动绑定）再 continue。
-    /// workingDirectory：目标进程工作目录（默认空=目标 exe 所在目录，对齐手动启动 exe——目标产物写自己目录、
+    /// workingDirectory：目标进程工作目录（默认空=目标 exe/dll 所在目录，对齐手动启动——目标产物写自己目录、
     /// 天然隔离；Web 应用等以 CWD 作 ContentRoot 的目标仍应显式传 bin/publish 目录以防静态资源定位错乱——R1）；
     /// environment：附加环境变量（KEY=VALUE 多行或分号组合，默认=继承 server 环境）。
     /// </summary>
-    public async Task<ActiveDebugSession> LaunchAndAttachAsync(string commandLine, int timeoutSeconds = 30,
+    public Task<ActiveDebugSession> LaunchAndAttachAsync(string commandLine, int timeoutSeconds = 30,
         string workingDirectory = "", string environment = "", CancellationToken ct = default)
+        => LaunchAndAttachAsync(commandLine, null, null, timeoutSeconds, workingDirectory, environment, ct);
+
+    /// <summary>
+    /// 启动并附加，额外允许宿主在启动前改写 <see cref="System.Diagnostics.ProcessStartInfo"/>（如 Startup Hook 注入）、
+    /// 在进程创建后立即拿到同一 <see cref="System.Diagnostics.Process"/>（如绑定目标 pid）。
+    /// <para>回调不得改变「启动后不等 Agent Ready、不自动 continue」的既有语义。</para>
+    /// </summary>
+    public async Task<ActiveDebugSession> LaunchAndAttachAsync(string commandLine,
+        Action<System.Diagnostics.ProcessStartInfo>? configureStartInfo,
+        Action<System.Diagnostics.Process>? onProcessStarted,
+        int timeoutSeconds = 30, string workingDirectory = "", string environment = "",
+        CancellationToken ct = default)
     {
-        var parts = commandLine.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var exePath = Path.GetFullPath(parts[0]);
-        var args = parts.Length > 1 ? string.Join(' ', parts[1..]) : "";
-
-        var psi = new System.Diagnostics.ProcessStartInfo(exePath, args)
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            // 调试目标后台运行：隐藏控制台窗口（避免每次启动弹命令框；输出已重定向不丢失）
-            CreateNoWindow = true,
-            WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
-        };
-        var effectiveWd = string.IsNullOrWhiteSpace(workingDirectory)
-            ? Path.GetDirectoryName(exePath)!   // 空默认 = exe 所在目录（对齐手动启动 exe）
-            : Path.GetFullPath(workingDirectory);
-        if (!Directory.Exists(effectiveWd))
-            throw new InvalidOperationException($"工作目录不存在：{effectiveWd}");
-        psi.WorkingDirectory = effectiveWd;
-        if (!string.IsNullOrWhiteSpace(environment))
-            ApplyEnvironment(psi, environment);
+        // 已取消的请求不创建目标进程：否则只能留下无主进程（与「取消失败保留操作事实」一致，先于副作用返回）。
+        ct.ThrowIfCancellationRequested();
+        var plan = CreateLaunchPlan(commandLine, workingDirectory, environment);
+        var psi = plan.StartInfo;
+        configureStartInfo?.Invoke(psi);
         var process = System.Diagnostics.Process.Start(psi)
-            ?? throw new InvalidOperationException($"无法启动目标进程：{exePath}");
-        // 捕获目标输出到环形缓冲（供 debug_output / debug_wait 附带返回），同时保持续读排空防管道阻塞。
-        // Process 挂到 ActiveDebugSession（会话释放时 Dispose 停止读取），不再 using var 提前断流。
-        var output = new ProcessOutputCapture();
-        process.OutputDataReceived += (_, e) => { if (e.Data is not null) output.Append(ProcessOutputStream.Stdout, e.Data); };
-        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) output.Append(ProcessOutputStream.Stderr, e.Data); };
-        process.EnableRaisingEvents = true;
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
+            ?? throw new InvalidOperationException($"无法启动目标进程：{plan.ExecutablePath}");
 
-        // 蹲守 CLR 启动（P9）：回调在运行时线程触发，经 TCS 切回调用方上下文。
-        // dbgshim CreateProcessForLaunch 不支持输出重定向（会污染 MCP stdio），故原生 launch 路径不可用，
-        // 必须自起进程 + 本蹲守机制。回调已触发后 unregister 属无害失败，统一吞掉。
-        var shim = DbgShimLoader.Load();
-        var runtimeStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        PSTARTUP_CALLBACK onStart = (_, _, _) => runtimeStarted.TrySetResult(true);
-        var unregisterToken = shim.RegisterForRuntimeStartup(process.Id, onStart);
+        var output = new ProcessOutputCapture();
+        // 启动过程的资源所有权：成功 Activate 后交给 ActiveDebugSession（会话释放时 Dispose）；
+        // 任何提前失败（等待超时/取消/注册或排空异常/attach 失败）都必须在此释放进程句柄。
+        var transferred = false;
+        DbgShim? shim = null;
+        var unregisterToken = IntPtr.Zero;
         try
         {
-            await runtimeStarted.Task.WaitAsync(TimeSpan.FromSeconds(timeoutSeconds), ct).ConfigureAwait(false);
+            plan.CloseStandardInput(process);
+            onProcessStarted?.Invoke(process);
+
+            // 捕获目标输出到环形缓冲（供 debug_output / debug_wait 附带返回），同时保持续读排空防管道阻塞。
+            // 目标实时退出也在这里成为等待信号：CLR 启动前退出立即失败，不再拖到截止才诊断。
+            var exited = CaptureOutputAndExit(process, output);
+            var registration = RegisterRuntimeStartup(process, plan, output);
+            shim = registration.Shim;
+            unregisterToken = registration.UnregisterToken;
+            try
+            {
+                await WaitForRuntimeStartedAsync(registration.RuntimeStarted, exited, process, plan, output,
+                    timeoutSeconds, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                // 成功/超时/取消/退出都必须注销蹲守：取消路径原先会漏注销，回调可能触达已释放的进程，
+                // 委托也可能在 dbgshim 仍持有函数指针时被回收（原生回调崩溃）。
+                // 回调已触发后再注销属无害失败，统一吞掉，不覆盖操作结果。
+                TryUnregisterForRuntimeStartup(shim, unregisterToken);
+                shim = null;
+                GC.KeepAlive(registration.Callback);
+            }
+
+            var engineSession = await DebugSession.AttachAsync(process.Id, ExpressionConditionEvaluator.Instance,
+                ct: ct, sourceLineResolver: SourceLineBreakpointResolver.Instance).ConfigureAwait(false);
+
+            // 退出码捕获（2026-09-09 审查修正）：Activate 返回后（目标冻结在 Main 前，进程不可能已退出）注册处理器，
+            // 闭包捕获 active——不在早注册的处理器里经 Manager.Active（会话被替换后会把旧进程退出码写到新会话，竞态且语义错）。
+            // 原 [进程已退出 exitCode=N] 标记逻辑随之下移此处（避免双写重复行）；输出读取排空保持原处。
+            var active = await ActivateAsync(engineSession, $"launch+attach {commandLine}", output, process,
+                workingDirectory: plan.EffectiveWorkingDirectory, applicationName: ApplicationNameOf(plan)).ConfigureAwait(false);
+            transferred = true;
+            process.Exited += (_, _) =>
+            {
+                try { if (active.ExitCode is null) active.ExitCode = process.ExitCode; } catch { /* 会话已释放忽略 */ }
+                try { output.AppendSystem($"[进程已退出 exitCode={process.ExitCode}]"); } catch { }
+            };
+            return active;
+        }
+        finally
+        {
+            // 超时/取消/异常路径不杀目标（与 attach 失败同语义：目标继续独立运行），只释放本进程持有的句柄与输出读取。
+            if (!transferred) process.Dispose();
+        }
+    }
+
+    /// <summary>接上目标 stdout/stderr 独立排空，并返回「进程已退出」信号（已退出时立即完成）。</summary>
+    private static Task CaptureOutputAndExit(System.Diagnostics.Process process, ProcessOutputCapture output)
+    {
+        process.OutputDataReceived += (_, e) => { if (e.Data is not null) output.Append(ProcessOutputStream.Stdout, e.Data); };
+        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) output.Append(ProcessOutputStream.Stderr, e.Data); };
+
+        var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // 先订阅再开事件：EnableRaisingEvents 的回调只派发给已存在的订阅者。
+        process.Exited += (_, _) => exited.TrySetResult(true);
+        process.EnableRaisingEvents = true;
+        if (process.HasExited)
+        {
+            exited.TrySetResult(true);
+            return exited.Task;
+        }
+        try
+        {
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+        }
+        catch (InvalidOperationException) when (process.HasExited)
+        {
+            // 竞速：检查后进程才退出。排空已无意义，按已退出处理（诊断走 DescribeEarlyExit）。
+            exited.TrySetResult(true);
+        }
+        return exited.Task;
+    }
+
+    /// <summary>蹲守 CLR 启动；回调的 <paramref name="hr"/> 是启动结果，非 S_OK 视为失败而非「已启动」。</summary>
+    private static (DbgShim Shim, IntPtr UnregisterToken, PSTARTUP_CALLBACK Callback,
+        Task<(bool Started, HRESULT Hr)> RuntimeStarted)
+        RegisterRuntimeStartup(System.Diagnostics.Process process, LaunchTargetPlan plan, ProcessOutputCapture output)
+    {
+        var shim = DbgShimLoader.Load();
+        // 结果为值而非异常：超时/取消后包装任务可能无人再 await，避免制造未观察的异常任务。
+        var runtimeStarted = new TaskCompletionSource<(bool Started, HRESULT Hr)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        PSTARTUP_CALLBACK onStart = (_, _, hr) => runtimeStarted.TrySetResult((hr == HRESULT.S_OK, hr));
+        try
+        {
+            // 回调由 dbgshim 在原生侧持有函数指针：委托必须活到注销（返回给调用方保持引用，见 GC.KeepAlive）。
+            return (shim, shim.RegisterForRuntimeStartup(process.Id, onStart), onStart, runtimeStarted.Task);
+        }
+        catch (Exception ex) when (process.HasExited)
+        {
+            throw new InvalidOperationException(DescribeEarlyExit(plan, process, output), ex);
+        }
+    }
+
+    private static void TryUnregisterForRuntimeStartup(DbgShim? shim, IntPtr token)
+    {
+        if (shim is null || token == IntPtr.Zero) return;
+        try { shim.TryUnregisterForRuntimeStartup(token); } catch { /* 已触发/已退出：忽略 */ }
+    }
+
+    /// <summary>
+    /// 等 CLR 启动：与进程退出、截止、取消竞速。进程先退出立即抛带退出码/输出尾行的中文诊断；
+    /// 取消/超时直接透传（由调用方 finally 统一注销与释放）。
+    /// </summary>
+    private static async Task WaitForRuntimeStartedAsync(Task<(bool Started, HRESULT Hr)> runtimeStarted, Task exited,
+        System.Diagnostics.Process process, LaunchTargetPlan plan, ProcessOutputCapture output,
+        int timeoutSeconds, CancellationToken ct)
+    {
+        Task completed;
+        try
+        {
+            completed = await Task.WhenAny(runtimeStarted, exited)
+                .WaitAsync(TimeSpan.FromSeconds(timeoutSeconds), ct).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            try { shim.TryUnregisterForRuntimeStartup(unregisterToken); } catch { /* 已触发/已退出：忽略 */ }
-            var tailText = string.Join(" / ", output.Tail(5).Select(l => l.Text));
-            if (process.HasExited)
-                throw new InvalidOperationException(
-                    $"目标进程过早退出（{exePath}），未等到 CLR 启动。"
-                    + (tailText.Length > 0 ? $" 目标输出：{tailText}" : ""));
+            // WaitAsync 自带英文提示：保留原有面向 agent 的中文截止事实。
             throw new TimeoutException($"等待目标进程 CLR 启动超时（{timeoutSeconds}s，pid={process.Id}）。");
         }
-        try { shim.TryUnregisterForRuntimeStartup(unregisterToken); } catch { /* 已触发后再注销属预期失败：忽略 */ }
+        if (ReferenceEquals(completed, exited))
+            throw new InvalidOperationException(DescribeEarlyExit(plan, process, output));
 
-        DebugSession engineSession;
+        var (started, hr) = await runtimeStarted.ConfigureAwait(false);
+        if (!started)
+        {
+            // 启动通知失败与进程退出竞速：目标已退出时统一给「过早退出」事实（含退出码/输出尾行）。
+            if (process.HasExited)
+                throw new InvalidOperationException(DescribeEarlyExit(plan, process, output));
+            throw new InvalidOperationException(
+                $"目标进程运行时启动通知失败（HRESULT=0x{unchecked((uint)hr):X8}，pid={process.Id}）。");
+        }
+    }
+
+    private static string DescribeEarlyExit(LaunchTargetPlan plan, System.Diagnostics.Process process,
+        ProcessOutputCapture output)
+    {
+        int? exitCode = null;
+        try { if (process.HasExited) exitCode = process.ExitCode; } catch { /* 句柄已释放：无退出码可读 */ }
+        var tailText = string.Join(" / ", output.Tail(5).Select(l => l.Text));
+        return $"目标进程过早退出（{plan.ExecutablePath}{(exitCode is null ? "" : $"，exitCode={exitCode}")}），未等到 CLR 启动。"
+            + (tailText.Length > 0 ? $" 目标输出：{tailText}" : "");
+    }
+
+    /// <summary>launch 目标应用名：优先目标 dll（<c>dotnet &lt;dll&gt;</c>），否则 apphost exe，均取文件名（不含扩展名）。</summary>
+    private static string? ApplicationNameOf(LaunchTargetPlan plan)
+    {
+        var target = plan.TargetAssemblyPath ?? plan.ExecutablePath;
+        var name = Path.GetFileNameWithoutExtension(target);
+        return string.IsNullOrWhiteSpace(name) ? null : name;
+    }
+
+    /// <summary>attach 目标应用名：读目标进程名（OS 身份，不触发目标代码）；进程已退出/无权限时 null。</summary>
+    private static string? TryReadProcessName(int processId)
+    {
         try
         {
-            engineSession = await DebugSession.AttachAsync(process.Id, ExpressionConditionEvaluator.Instance, ct: ct,
-                sourceLineResolver: SourceLineBreakpointResolver.Instance).ConfigureAwait(false);
+            using var process = System.Diagnostics.Process.GetProcessById(processId);
+            return process.ProcessName;
         }
-        catch
-        {
-            // attach 失败也须释放进程句柄（停止输出读取），目标进程本身继续运行
-            process.Dispose();
-            throw;
-        }
-        // 退出码捕获（2026-09-09 审查修正）：Activate 返回后（目标冻结在 Main 前，进程不可能已退出）注册处理器，
-        // 闭包捕获 active——不在早注册的处理器里经 Manager.Active（会话被替换后会把旧进程退出码写到新会话，竞态且语义错）。
-        // 原 [进程已退出 exitCode=N] 标记逻辑随之下移此处（避免双写重复行）；输出读取排空保持原处。
-        var active = Activate(engineSession, $"launch+attach {commandLine}", output, process, workingDirectory: effectiveWd);
-        process.Exited += (_, _) =>
-        {
-            try { if (active.ExitCode is null) active.ExitCode = process.ExitCode; } catch { /* 会话已释放忽略 */ }
-            try { output.AppendSystem($"[进程已退出 exitCode={process.ExitCode}]"); } catch { }
-        };
-        return active;
+        catch { return null; }
     }
 
     /// <summary>关闭活动会话（断开调试，进程继续独立运行）。断开成功后才置空活动会话——
     /// 断开失败时如实抛出并保留会话书签，避免「报已断开/无会话但引擎仍挂着」的不一致。</summary>
     public async Task CloseAsync(CancellationToken ct = default)
     {
-        ActiveDebugSession? toClose;
-        lock (_gate) toClose = _active;
-        if (toClose is not null)
+        await _lifecycle.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            await toClose.Session.DisconnectAsync(ct);   // 失败抛中文（不静默）；此时 _active 保留
-            lock (_gate) { if (ReferenceEquals(_active, toClose)) _active = null; }
-            await toClose.DisposeAsync();
+            ActiveDebugSession? toClose;
+            lock (_gate) toClose = _active;
+            if (toClose is not null)
+            {
+                await toClose.Session.DisconnectAsync(ct).ConfigureAwait(false); // 失败抛中文（不静默）；此时 _active 保留
+                lock (_gate) { if (ReferenceEquals(_active, toClose)) _active = null; }
+                await toClose.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _lifecycle.Release();
         }
         ActiveSessionChanged?.Invoke(null);
     }
@@ -234,11 +398,19 @@ public sealed class DebugSessionManager : IAsyncDisposable
     /// </summary>
     public async Task<bool> ForceResetAsync(CancellationToken ct = default)
     {
-        ActiveDebugSession? toClose;
-        lock (_gate) { toClose = _active; _active = null; }
-        if (toClose is null) return false;
-        try { await toClose.Session.DisconnectAsync(ct); } catch { /* 强制路径：断开失败仍继续释放（已如实记日志） */ }
-        await toClose.DisposeAsync();
+        await _lifecycle.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ActiveDebugSession? toClose;
+            lock (_gate) { toClose = _active; _active = null; }
+            if (toClose is null) return false;
+            try { await toClose.Session.DisconnectAsync(ct).ConfigureAwait(false); } catch { /* 强制路径：断开失败仍继续释放（已如实记日志） */ }
+            await toClose.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycle.Release();
+        }
         ActiveSessionChanged?.Invoke(null);
         return true;
     }
@@ -251,26 +423,54 @@ public sealed class DebugSessionManager : IAsyncDisposable
     /// </summary>
     public async Task<bool> TerminateAsync(int exitCode = 0, CancellationToken ct = default)
     {
-        ActiveDebugSession? toClose;
-        lock (_gate) { toClose = _active; _active = null; }
-        if (toClose is null) return false;
+        // 互斥不等取消：取消语义必须由引擎命令判定（未执行 → DebugCommandCanceledException）。
+        // 若在此处用 ct 等锁，取消会在拿到锁前抛出，混同于「已执行」路径而丢失「未执行」事实；
+        // 拿锁本身很短，真正的取消仍由引擎命令完成。
+        await _lifecycle.WaitAsync().ConfigureAwait(false);
+        var cleared = false;
+        try
+        {
+            ActiveDebugSession? toClose;
+            lock (_gate) toClose = _active;
+            if (toClose is null) return false;
 
-        Exception? error = null;
-        try { await toClose.Session.TerminateAsync(exitCode, ct); }
-        catch (Exception ex) { error = ex; }
+            Exception? error;
+            try
+            {
+                await toClose.Session.TerminateAsync(exitCode, ct).ConfigureAwait(false);
+                error = null;
+            }
+            catch (DebugCommandCanceledException)
+            {
+                // 取消且未执行：目标未动、会话仍有效。保留书签并如实上报取消——
+                // 绝不能落入下面的「终止失败 → OS 强杀」兜底（那会把一次未执行的取消变成误杀）。
+                throw;
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+            }
 
-        // 引擎终止未成功时，launch 会话用 OS 句柄直接强杀（ICorDebug 的「必须先停」约束对 Win32 TerminateProcess 不适用）。
-        if (error is not null && toClose.HasLaunchedProcess)
-            toClose.TryKillLaunchedProcess();
+            // 终止命令已执行（成功或真失败）：此时才摘除活动会话。
+            lock (_gate) { if (ReferenceEquals(_active, toClose)) { _active = null; cleared = true; } }
 
-        // 是否仍有存活目标：launch 会话可判定；attach 会话无 OS 句柄 → 不可判定，按失败上报。
-        var failed = error is not null && (!toClose.HasLaunchedProcess || toClose.IsLaunchedProcessAlive());
+            // 引擎终止未成功时，launch 会话用 OS 句柄直接强杀（ICorDebug 的「必须先停」约束对 Win32 TerminateProcess 不适用）。
+            if (error is not null && toClose.HasLaunchedProcess)
+                toClose.TryKillLaunchedProcess();
 
-        await toClose.DisposeAsync();
-        ActiveSessionChanged?.Invoke(null);
+            // 是否仍有存活目标：launch 会话可判定；attach 会话无 OS 句柄 → 不可判定，按失败上报。
+            var failed = error is not null && (!toClose.HasLaunchedProcess || toClose.IsLaunchedProcessAlive());
 
-        if (failed) throw error!;
-        return true;
+            await toClose.DisposeAsync().ConfigureAwait(false);
+
+            if (failed) throw error!;
+            return true;
+        }
+        finally
+        {
+            _lifecycle.Release();
+            if (cleared) ActiveSessionChanged?.Invoke(null);
+        }
     }
 
     /// <summary>会话摘要（供 debug_wait）。无活动会话返回 null。</summary>
@@ -289,26 +489,42 @@ public sealed class DebugSessionManager : IAsyncDisposable
 
     private static int BreakpointCount(ActiveDebugSession active) => 0; // v1 断点计数由工具层维护，此处占位
 
-    private ActiveDebugSession Activate(DebugSession session, string target,
+    private async Task<ActiveDebugSession> ActivateAsync(DebugSession session, string target,
         ProcessOutputCapture? output = null, System.Diagnostics.Process? process = null, int processId = 0,
-        string? workingDirectory = null, bool isAttach = false)
+        string? workingDirectory = null, bool isAttach = false, string? applicationName = null)
     {
         var buffer = new SessionEventBuffer();
         buffer.Start(session);
-        var active = new ActiveDebugSession(session, buffer, Actions, output, process, processId, workingDirectory, isAttach);
+        var active = new ActiveDebugSession(session, buffer, Actions, output, process, processId, workingDirectory,
+            isAttach, applicationName);
+
         ActiveDebugSession? old;
-        lock (_gate) { old = _active; _active = active; }
-        // 替换旧活动会话：后台断开+释放，不阻塞新会话建立
-        if (old is not null)
+        // 与 Termination/Close/ForceReset 共用生命周期互斥：替换不能被并发的终止/关闭穿插，
+        // 否则旧会话会被后台释放与终止路径各释放一次。此处只做交换，持有时间极短。
+        await _lifecycle.WaitAsync().ConfigureAwait(false);
+        try
         {
-            _ = Task.Run(async () =>
-            {
-                try { await old.Session.DisconnectAsync(); } catch { }
-                await old.DisposeAsync();
-            });
+            lock (_gate) { old = _active; _active = active; }
         }
+        finally
+        {
+            _lifecycle.Release();
+        }
+
+        // 替换旧活动会话：后台断开+释放，不阻塞新会话建立。
+        if (old is not null) _ = DisposeSupersededAsync(old);
         ActiveSessionChanged?.Invoke(active);
         return active;
+    }
+
+    /// <summary>
+    /// 被 <see cref="ActivateAsync"/> 替换的旧会话：先断开再释放。两步都吞异常——
+    /// 后台任务不再产生未观察异常，也不会因断开失败而跳过释放。
+    /// </summary>
+    private static async Task DisposeSupersededAsync(ActiveDebugSession old)
+    {
+        try { await old.Session.DisconnectAsync().ConfigureAwait(false); } catch { }
+        try { await old.DisposeAsync().ConfigureAwait(false); } catch { }
     }
 
     /// <summary>释放管理器：尽力断开当前会话，不抛（Dispose 语义）。</summary>
@@ -317,17 +533,170 @@ public sealed class DebugSessionManager : IAsyncDisposable
         try { await CloseAsync(); } catch { /* Dispose 不抛：断开失败已在 CloseAsync 内如实上报过调用方 */ }
     }
 
+    /// <summary>
+    /// 解析并构建启动目标：支持带引号的 apphost 路径、<c>dotnet &lt;dll&gt;</c>；参数保持原样（不重新拼接），
+    /// 空工作目录默认目标所在目录（apphost=exe 目录，dotnet dll=程序集目录）。
+    /// 调试启动与宿主普通启动共用此配置。
+    /// </summary>
+    public static LaunchTargetPlan CreateLaunchPlan(string commandLine, string workingDirectory = "", string environment = "")
+    {
+        if (string.IsNullOrWhiteSpace(commandLine))
+            throw new InvalidOperationException("命令行不能为空。");
+
+        var index = 0;
+        var executable = ReadToken(commandLine, ref index);
+        if (executable.Length == 0)
+            throw new InvalidOperationException("命令行未给出可执行文件。");
+        var arguments = commandLine[index..].TrimStart();
+
+        var executablePath = ResolveExecutable(executable);
+        var isDotnetHost = IsDotnetHost(executable);
+        var targetAssembly = executablePath;
+        if (isDotnetHost) (targetAssembly, arguments) = ResolveDotnetTarget(arguments, workingDirectory);
+        if (targetAssembly is not null && !File.Exists(targetAssembly))
+            throw new InvalidOperationException(isDotnetHost
+                ? $"目标程序集不存在：{targetAssembly}"
+                : $"目标文件不存在：{targetAssembly}");
+
+        var effectiveWorkingDirectory = ResolveWorkingDirectory(workingDirectory, executablePath, targetAssembly, isDotnetHost);
+        var startInfo = new System.Diagnostics.ProcessStartInfo(executablePath, arguments)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            // 目标 stdin 也必须重定向：否则 .NET 把宿主 STD_INPUT 句柄交给子进程，MCP server 的 stdio 输入
+            // 会被目标读取抢占。重定向后启动即关闭写端（LaunchTargetPlan.CloseStandardInput）给目标明确 EOF。
+            RedirectStandardInput = true,
+            // 调试目标后台运行：隐藏控制台窗口（避免每次启动弹命令框；输出已重定向不丢失）
+            CreateNoWindow = true,
+            WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
+            WorkingDirectory = effectiveWorkingDirectory,
+        };
+        if (!string.IsNullOrWhiteSpace(environment))
+            ApplyEnvironment(startInfo, environment);
+        return new LaunchTargetPlan(startInfo, executablePath, arguments, targetAssembly, effectiveWorkingDirectory, isDotnetHost);
+    }
+
+    /// <summary>读取命令行中的一个 token（支持双引号；反斜杠转义的引号按字面量处理）。</summary>
+    private static string ReadToken(string text, ref int index)
+    {
+        while (index < text.Length && char.IsWhiteSpace(text[index])) index++;
+        if (index >= text.Length) return "";
+        if (text[index] != '"')
+        {
+            var start = index;
+            while (index < text.Length && !char.IsWhiteSpace(text[index])) index++;
+            return text[start..index];
+        }
+
+        index++;
+        var token = new System.Text.StringBuilder();
+        while (index < text.Length)
+        {
+            var ch = text[index];
+            if (ch == '\\' && index + 1 < text.Length && text[index + 1] == '"')
+            {
+                token.Append('"');
+                index += 2;
+                continue;
+            }
+            if (ch == '"')
+            {
+                index++;
+                return token.ToString();
+            }
+            token.Append(ch);
+            index++;
+        }
+        throw new InvalidOperationException("命令行引号未闭合。");
+    }
+
+    /// <summary>把可执行文件名解析为绝对路径（含目录则按当前目录解析，否则搜索 PATH）。</summary>
+    private static string ResolveExecutable(string executable)
+    {
+        var probe = executable.Trim();
+        if (probe.Length == 0) throw new InvalidOperationException("命令行未给出可执行文件。");
+        if (Path.IsPathRooted(probe)
+            || probe.Contains(Path.DirectorySeparatorChar)
+            || probe.Contains(Path.AltDirectorySeparatorChar))
+        {
+            var full = Path.GetFullPath(probe);
+            if (!File.Exists(full)) throw new InvalidOperationException($"目标文件不存在：{full}");
+            return full;
+        }
+
+        var local = Path.GetFullPath(probe);
+        if (File.Exists(local)) return local;
+        foreach (var raw in (Environment.GetEnvironmentVariable("PATH") ?? "")
+                     .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var directory = raw.Trim('"');
+            if (directory.Length == 0) continue;
+            var candidate = Path.Combine(directory, probe);
+            if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+            if (Path.GetExtension(probe).Length == 0 && File.Exists(candidate + ".exe"))
+                return Path.GetFullPath(candidate + ".exe");
+        }
+        throw new InvalidOperationException($"未找到可执行文件：{probe}（相对当前工作目录或 PATH）。");
+    }
+
+    private static bool IsDotnetHost(string executable)
+        => string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>从 <c>dotnet</c> 的参数中取首个 .dll（跳过 <c>exec</c>）；无法识别返回 null（不假定支持）。</summary>
+    private static (string? Target, string Arguments) ResolveDotnetTarget(string arguments, string workingDirectory)
+    {
+        var index = 0;
+        var tokenStart = 0;
+        var token = ReadToken(arguments, ref index);
+        if (string.Equals(token, "exec", StringComparison.OrdinalIgnoreCase))
+        {
+            tokenStart = index;
+            while (tokenStart < arguments.Length && char.IsWhiteSpace(arguments[tokenStart])) tokenStart++;
+            token = ReadToken(arguments, ref index);
+        }
+        if (token.Length == 0 || token.StartsWith('-') || !token.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            return (null, arguments);
+        var root = string.IsNullOrWhiteSpace(workingDirectory) ? Directory.GetCurrentDirectory() : Path.GetFullPath(workingDirectory);
+        var target = Path.GetFullPath(token, root);
+        return (target, Path.IsPathFullyQualified(token) ? arguments : $"{arguments[..tokenStart]}\"{target}\"{arguments[index..]}");
+    }
+
+    private static string ResolveWorkingDirectory(
+        string workingDirectory, string executablePath, string? targetPath, bool isDotnetHost)
+    {
+        if (!string.IsNullOrWhiteSpace(workingDirectory))
+        {
+            var explicitDirectory = Path.GetFullPath(workingDirectory);
+            if (!Directory.Exists(explicitDirectory))
+                throw new InvalidOperationException($"工作目录不存在：{explicitDirectory}");
+            return explicitDirectory;
+        }
+
+        var defaultDirectory = isDotnetHost
+            ? (targetPath is null ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(targetPath))
+            : Path.GetDirectoryName(executablePath);
+        return string.IsNullOrEmpty(defaultDirectory) ? Directory.GetCurrentDirectory() : defaultDirectory;
+    }
+
     /// <summary>把 KEY=VALUE 多行/分号组合的附加环境变量写入 psi（空行/无 = 的项忽略）。</summary>
     private static void ApplyEnvironment(System.Diagnostics.ProcessStartInfo psi, string environment)
     {
-        foreach (var raw in environment.Replace(';', '\n').Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var line in environment.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            var eq = raw.IndexOf('=');
-            if (eq <= 0) continue; // 无 KEY= 形式：忽略
-            var key = raw[..eq].Trim();
-            var value = raw[(eq + 1)..].Trim();
-            if (key.Length == 0) continue;
-            psi.Environment[key] = value;
+            var eq = line.IndexOf('=');
+            if (eq > 0 && line[..eq].Trim().Equals("DOTNET_STARTUP_HOOKS", StringComparison.OrdinalIgnoreCase))
+            {
+                psi.Environment["DOTNET_STARTUP_HOOKS"] = line[(eq + 1)..].Trim();
+                continue;
+            }
+            foreach (var raw in line.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                eq = raw.IndexOf('=');
+                if (eq <= 0) continue;
+                var key = raw[..eq].Trim();
+                if (key.Length > 0) psi.Environment[key] = raw[(eq + 1)..].Trim();
+            }
         }
     }
 }

@@ -642,6 +642,8 @@ e.Thread.CreateStepper().Step(bStepIn: false);   // 然后 e.Controller.Continue
 - `OnException2`（Callback2，.NET 2.0+）比旧 `OnException` 信息更全（Frame/Offset/EventType/Flags），现代引擎建议用它判断 first-chance。
 - 样例 `Samples\NetCore\Program.cs` 的 Manual 引导流程（L63-114）是引擎 launch 引导的权威模板：CreateProcessForLaunch(suspend)→GetStartupNotificationEvent→ResumeProcess→WaitForSingleObject→EnumerateCLRs→CreateVersionStringFromModule→CreateDebuggingInterfaceFromVersionEx→Initialize→SetManagedHandler→DebugActiveProcess→**SetEvent(runtime.Handle)**→CloseCLREnumeration。
 
+- CLR 的停止计数由同步 `Stop` 和已派发回调增加，由 `Continue` 减少，减至零后恢复执行。`Stop` 的整型超时参数由运行时忽略，`TryStop(0)` 仍是同步调用。`Detach` 成功后目标继续运行，原 `ICorDebugProcess` 或 `ICorDebugAppDomain` 失效并停止产出回调。命令泵在两条命令之间会消费回调并可能 `Continue`，依赖停止状态的 `Detach` 应紧接停止检查及 `Stop` 在同一条命令内执行。 [Stop 文档](https://learn.microsoft.com/dotnet/core/unmanaged-api/debugging/icordebug/icordebugcontroller-stop-method) · [Detach 文档](https://learn.microsoft.com/dotnet/core/unmanaged-api/debugging/icordebug/icordebugcontroller-detach-method)
+
 ### A.5 本机参考源码位置（2026-09-05，E:\Code\Projects\Externals\DebuggerExternals）
 
 P2 实现期的权威参考（写代码前先查这些，避免臆造 API）：

@@ -26,8 +26,8 @@ public static class DecompileToDirTool
     [McpServerTool]
     [Description("将程序集反编译写入指定目录（结果在磁盘而非标准输出，不受输出量截断，写盘后可直接读取源码文件）。默认单文件布局：每个类型一个 {TypeName}.decompiled.cs（typeName 支持逗号分隔多类型；省略则全量）。project=true 时改为可编译项目形式（含 {程序集名}.csproj、按命名空间嵌套目录）；项目模式下 typeName 不生效（整程序集）。未找到的类型在结果中提示，部分成功也算成功。")]
     public static async Task<string> DecompileToDir(
-        [Description(ToolParameterText.AssemblyParam)] string assembly = "",
-        [Description("输出目录，反编译结果写入该目录而非标准输出（必填）")] string outputDir = "",
+        [Description(ToolParameterText.AssemblyParam)] string assembly,
+        [Description("反编译结果的写入目录。")] string outputDir,
         [Description("仅反编译指定类型，类型全名；支持逗号分隔多个类型批量写盘（每个类型一个 .decompiled.cs 文件）；省略则反编译整个程序集（默认空=全量；project=true 时忽略）")] string typeName = "",
         [Description("是否以可编译项目形式输出（含 csproj 与命名空间目录，默认 false=单文件布局）")] bool project = false,
         [Description("项目模式下是否按命名空间嵌套目录（默认 true；project=false 时忽略）")] bool nestedDirectories = true,

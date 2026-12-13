@@ -28,6 +28,10 @@ public sealed class ExceptionBreakpointTests
 
         // 设异常断点：全部 first-chance 异常停下
         await session.SetExceptionBreakpointAsync(null, TestContext.Current.CancellationToken); // typeName 空 = 全部
+        var cfg = await session.GetExceptionConfigAsync(TestContext.Current.CancellationToken);
+        Assert.True(cfg.FilterSet);          // 已设过滤器（全部异常，FilterTypeName 为空）
+        Assert.Null(cfg.FilterTypeName);
+        Assert.False(cfg.CaptureEnabled);    // 观察捕获默认关闭
         await session.ContinueAsync(TestContext.Current.CancellationToken);
 
         // 等 ExceptionHit（进程 delay 5s 后抛异常；兜底 15s）
@@ -43,6 +47,8 @@ public sealed class ExceptionBreakpointTests
         // P2：类型全名解析（TypeRef 行内 namespace+name）+ Message 捕获（_message 字段）
         Assert.Equal("System.DivideByZeroException", payload.ExceptionType);
         Assert.Equal("value is zero", payload.Message);
+        // Phase 04：停点决策严格限定 first-chance 阶段（真实回调阶段随证据上报）
+        Assert.Equal(ExceptionPhase.FirstChance, payload.Phase);
 
         // P2：$exception 伪变量——异常停点 GetVariables 首节，展示含类型全名
         var vars = await session.GetVariablesAsync(payload.ThreadId, TestContext.Current.CancellationToken);

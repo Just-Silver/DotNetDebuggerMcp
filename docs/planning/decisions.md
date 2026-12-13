@@ -1,6 +1,105 @@
+<!-- 职责：记录决策背景、时间与取代关系；不写：当前规范正文或实施清单。 -->
 # 决策记录（DECISIONS）
 
 > 最新在上。每项记录「决策 / 理由 / 日期 / 来源(会话)」。回答开放问题后把结论移入此处。
+
+## D43 · 交互使用可证实的框架入口和当前目标
+
+2026-12-11，Phase 00.7 核对 Phase 00.6 的手势探针与当前框架源码。保留公开控件语义、命令和单次路由事件。旧 `pointer-events` 可触发 Avalonia 进程内共享手势，释放 Pointer 不能取消已排队的 `Holding`，因此撤销该动作。D35 第 5 条关于 `pointer-events` 的描述属于历史。Avalonia 单次滚轮在派发前复核同实例中的实际命中，控件动作可按实例绑定的节点直接定位。现行合同见[当前架构](../architecture-current.md#进程内-api)。
+
+同期用户确认异步优先为全局原则，并明确 Phase 08 的官方 SDK、原生工具契约及调试数据决策。现行规范及 Phase 08 待实施要求见[全局开发规范](../development.md#工程与验证)和[目标架构](../architecture-target.md#mcp-暴露层)。
+
+## D42 · 属性观察取消回执与退订所有权分离
+
+2026-12-10，Phase 04 依据真实命名管道交错确定。观察请求在客户端取消时以独立、有界预算发送 IPC cancel 并等待服务端回执；回执只证明服务端找到活动请求并发出了取消，不证明 UI Dispatcher 上的订阅已经退订。因此已收到回执仍报告观察结果未知，旧订阅只能在框架退订确认后释放槽位；同 Key 重试完成旧退订后，最终建立新订阅前必须重新检查原请求的取消及截止。取消通知未获回执时也保留 `OutcomeUnknown`，连接断开仍是服务端请求清理路径。Phase 04 的隔离复现确认 StartCount 增加是可能的顺序重建而非必然泄漏；独立活动计数确认该交错峰值唯一且最终释放完整。实现和测试证据见 `.review/phase-04-runtime-diagnostics/OBSERVATION_RACE_ANALYSIS.md`。Phase 08 再对统一执行设施复验。
+
+## D41 · UI 深度诊断分离当前值、规则与资源声明
+
+2026-12-10，来源为 Phase 03 公开 API 研究及本阶段实现。布局、属性来源、外观和资源声明按独立查询提供。WPF 依赖属性与两框架资源访问可能触发延迟对象构造，框架公开的来源元数据、样式结构、资源 Key 和已实例化节点按各自的证据报告。没有可安全证明的实际值或规则归因时返回受限结果。现行调用与边界见 [UI 深度诊断](../runtime-ui-diagnostics.md)。
+
+## D40 · 重整全局规范与开发路线
+
+2026-12-09，来源为用户在 `phase-roadmap-rebaseline` 会话中的正式路线要求。Phase 02-R1 主体专项审查通过后，从 tree `567d269bfcb66ee06a434238126b1912c0ba3d59` 重整文档。后续阶段承接真实运行时和静态证据的开发职责，破坏性更新无需保留旧产品契约。
+
+全局约束、阶段顺序和 Phase 08 的公共模块分别落在[全局开发规范](../development.md)、[开发路线](../ROADMAP.md)和[目标架构](../architecture-target.md)。D30 及 D27、D35 中依赖能力族裁剪的部分是历史和当前实现背景。Phase 08 完全移除裁剪并重新验证披露。D39 的有界纯内存约束延续，统一历史保存与查询归 Phase 08 RuntimeHistory。Phase 04 的主动清空任务退出现行路线，当前 Binding 仍按实例。D37、D38 中涉及私有能力和阶段范围的旧讨论只作研究背景。
+
+D35 的公开 API、进程内 Agent 和禁止系统物理输入边界继续有效。Phase 00.5 的自动接入已落地，D36 是初始化与依赖复用的后续收敛。其来源行所称「00.6 前置」指随后阶段开始前处理的事项。Phase 00.6 已交付研究及安全子集，完整用户交互按 Phase 00.7 实测确定，正式分发补证归 Phase 09。
+
+本次阶段范围是文档。现状见[当前架构](../architecture-current.md)，遗留验收见[开放问题](open-questions.md)。
+
+## D39 · 运行时诊断仅使用有界内存
+
+> 历史决策。实例内 Binding 行为按其当前合同维护，宿主侧 RuntimeHistory 目标和阶段归属见 [D40](#d40--重整全局规范与开发路线)。
+
+Phase 02 用户决策，2026-12-09。Binding 错误、属性与 DataContext 变化、ViewModel 状态、Command 诊断、应用日志、异常、路由事件、性能与网络、Snapshot 及后续诊断数据，均按实例保存在有界内存中。历史随应用退出或 Agent 实例结束而丢失。限制记录数量、单条大小和可变长字段，按需加总字节预算，通过聚合、淘汰和游标支持增量查询。尽早保护敏感数据并释放资源，业务对象默认弱引用。
+
+禁止 SQLite、JSONL、诊断日志文件轮转、磁盘队列、跨重启历史和自动导出。截图显式落盘、测试日志、审查交付、必要的 Agent 发现文件及既有开发工具文件属于例外。目标应用原有日志持久化策略由应用掌握。Binding 历史沿用已复审的 256 条聚合容量，主动清空纳入 Phase 04 的统一内存诊断接口。
+
+## D38 · 持续绑定错误采集沿用框架公开通道
+
+> 原采集决策。后续阶段的架构、范围与许可约束见 [D40](#d40--重整全局规范与开发路线)。
+
+Phase 01-R1 保留一个进程内 Agent。显式 NuGet 接入与 Startup Hook 走同一采集能力，历史随 Agent 实例存在。通过 `ui_binding_errors` 显式启停。WPF 尊重应用现有的绑定 trace 配置，Avalonia 使用公开日志 sink。历史以错误发生时的框架证据为准，字段进缓冲区前进行保护，当前状态由独立的绑定检查核对。具体口径见 [运行时绑定诊断](../runtime-binding-diagnostics.md)。
+
+Avalonia 全程使用公开 API。Spyglass Advanced 的值帧和样式覆盖诊断保留为 Phase 03 的研究事项。精确补丁版本、PrivateApi、运行时私有反射和独立高级包均不采用。Phase 08 MCP 渐进式披露和 Phase 09 包发行，在各自阶段与用户单独讨论。
+
+## D37 · 绑定诊断以框架公开证据为准
+
+> 原诊断决策。公开 API 仍是开发边界。后续阶段要求见 [D40](#d40--重整全局规范与开发路线)。
+
+- 决策涵盖 WPF .NET 8/10 与 Avalonia 11.3.0、12.0.0、12.2.1。共用诊断模型保留运行时观测、绑定声明和推断的出处，未公开的实际源或配置使用 `Unknown`。属性值来源保留框架原生优先级和标记。
+- 显式绑定更新使用现有 Agent 的结果语义。框架调用返回只确认请求已发出，当前错误、有效目标值及可读取的源值单独举证。属性变化观察跟随一次 IPC 调用结束，无业务对象历史快照。
+- 公开接口的版本差异允许两框架能力不对称。高级 Avalonia 诊断仅作 Spyglass 源码研究，私有接口、独立发包和版本兼容都留待用户审查后讨论。见 [Phase 01 设计](specs/2026-12-08-binding-diagnostics-design.md)。
+- 日期 2026-12-08，来源为 Phase 01 公开 API 能力边界确认。
+
+## D36 · 自动接入按实际初始化回执判断，不按程序集存在判断
+
+- 决策：框架探测、Dispatcher 排队和正在初始化只属于诊断；服务端完成监听与发布后才能撤销该尝试的诊断。调用方仍用认证 IPC 验证是否可用。每次尝试持有独立的文件身份，取消、退出、失败与不支持区别记录。
+- 目标已含 SharpSight 依赖时，Hook 优先复用目标实际加载上下文内兼容的生命周期入口；若显式初始化已被请求，则观察其结果，不替它重试。没有安全的复用方式就报告自动接入跳过，不替换目标程序集，也不把依赖存在解释成显式接入已经完成。
+- 理由：同一 PID 可有多个加载上下文，Dispatcher 可延迟或丢弃任务，依赖可以从未被调用。这三类证据都不能证明 IPC Ready。启动授权、框架最低基线及只对新进程自动接入的边界沿用 [Phase 00.5 设计](specs/2026-12-08-startup-hook-design.md)。
+- 日期：2026-12-08。来源：Phase 00.6 前置 SH-F01–F06。
+
+## D35 · UI 自动化与截图收敛为 WPF/Avalonia 进程内 Agent-only（用户 2026-12-07）
+
+> 本节是当时设计。能力裁剪的后续取舍及真实用户交互研究已由 [D40](#d40--重整全局规范与开发路线) 更新。
+
+- 背景：D34 引入运行时 Agent 后仍保留「未注入走外部 UIA」「`SharpSight.Capture` 通用桌面截图」两条并行路径。用户批准最终补充：不再维护双架构，WPF/Avalonia 的 UI 自动化与截图只走进程内 Agent。
+- 决策：
+  1. **唯一路径**：`ui_*` 与 `screenshot` 仅对已接入 `SharpSight.Agent.Wpf` / `SharpSight.Agent.Avalonia` 的 WPF/Avalonia 进程生效。非注入应用不支持，不保留外部 UIA 回退。
+  2. **删除的能力与依赖**：移除全部外部 UIA 路径（`SharpSight.UiAutomation`、FlaUI、`Interop.UIAutomationClient` 及其元素定位/pattern/事件代码）、系统物理输入、`SharpSight.Capture`，以及独立桌面/显示器/前台/外部窗口截图与 `mode=list-displays`/`mode=list-windows`。WinForms/MAUI/WinUI 不在支持面内。
+  3. **保留的截图**：仅保留目标进程内 WPF/Avalonia 原生窗口/元素截图（`RenderTargetBitmap` 等公开 API），继续使用 PNG 内联/落盘双轨（原 2MB 阈值与 `filePath` 语义不变）。`HwndHost`/`NativeControlHost` 等原生子表面可能无法捕获，结果必须返回明确限制；不承诺覆盖所有自绘/原生表面。
+  4. **不保留兼容参数**：`backend`、`allowPhysicalInput`、`allowDesktopFallback` 及同类兼容开关/别名一律不提供；没有隐藏回退，调用方不应期待通过参数恢复旧路径。
+  5. **动作语义**：
+     - `invoke` 是控件语义动作（AutomationPeer/控件 API），可能触发真实业务副作用；
+     - `command` 按 `CanExecute` 执行 `ICommand`，多命令槽用 `commandName` 消歧；
+     - `raise-click` 只派发 Click/控件事件（事件而非真实交互，事件处理器可能执行业务代码），结果只是 `Dispatched`，不等于业务完成；
+     - `pointer-events` 仅在框架公开 API 支持时派发框架指针事件（同上，仅事件），不支持时明确返回 `Unsupported`；它**不是**虚拟指针/键盘设备；
+     - 不提供右键/双击，不注入系统鼠标/键盘。
+  6. **写值与提交**：`ui_input` 写框架属性；`commit=true` 使用 WPF/Avalonia 公开绑定 API（`BindingExpression.UpdateSource()` / `BindingExpressionBase.UpdateSource()`）提交，不依赖失焦、不激活窗口。无绑定、只读、`MultiBinding/PriorityBinding` 等边界返回中文说明。
+  7. **前台授权仍适用**：`focus`、`windowstate` 及其他可能改变真实前台或键盘焦点的操作默认拒绝，必须显式 `allowForegroundChange=true`；该授权只表示允许改变前台/焦点，不代表隔离业务副作用。
+  8. **副作用边界**：动作在目标进程内执行真实业务代码，**业务代码的副作用不能保证隔离**。结果统一为 `Completed/Dispatched/Rejected/Unsupported/Failed/OutcomeUnknown`；`Dispatched` 需再用 `ui_get`/`ui_wait` 核验，`OutcomeUnknown` 先查实际状态、不要直接重试。
+  9. **注入判定**：初始化或发现阶段缺少证据（发现文件未落盘、连接暂不可用等）**不等于未注入**。`ui_instances` 的发现不代表连接已验证；无证据时返回「未发现可用 Agent，无法确认是否已注入」，允许重试或按 `instance` 明确指定，不得据此断言未接入或改走外部 UIA。
+  10. **Phase 00.5 / 00.6 仅为路线，不在本决策内实施**：
+      - **Phase 00.5（Startup Hook 自动注入）**：目标应用零源码/零 csproj/零 NuGet 修改；沿用目标现有目标框架，以经过验证的最低支持版本为基线；优先公开 API；不绑定具体补丁版本、不强制升级/降级目标框架；复用现有 Agent，不另起注入协议。完成度以后续实测为准。
+      - **Phase 00.6（独立虚拟指针/键盘）**：独立于真实设备的虚拟指针/键盘、HitTest、路由、状态与真实设备隔离、多窗口/Popup、自定义 Canvas/节点编辑与源码验收；公开 API 优先，不承诺双框架完整能力，不采用大量私有 API。仅为路线，不宣称已实现。
+  11. **RDP**：按 D34 继续废弃；不再实现 RDP ActiveX、会话内 actuator 或子会话投送。历史调研文档保留并标注，正常 CLR 调试、反编译、Engine/Session/CLI 不受影响。
+- 覆盖关系：**覆盖 D34 第 2 条（未注入保留外部 UIA）与第 3 条（保留 `SharpSight.Capture`）**，以及 D34 中依赖这两条的 §4.1/§5/§7/§9 描述；**覆盖 D32 第 3 条物理输入白名单**（物理输入整体移除）。D34 第 1/4/5 条（Agent 包、RDP 废弃、CLR 暂停联动）继续有效；D30 的能力族默认值不变（`ui`/`screenshot` 仍是能力族，只是实现收敛）。（能力族机制已于 Phase 08 完全移除，见 [D40](#d40--重整全局规范与开发路线)；此句保留当时的覆盖关系。）
+- 状态：已批准，本轮进入外部复审，尚未发布。实现范围见 CHANGELOG `[Unreleased]`，后续阶段见路线图。
+- 日期：2026-12-07。来源：用户「阶段 00-R2 最终补充」。
+
+## D34 · 运行时 Agent 取代 RDP Child Session（用户 2026-12-07）
+
+> **部分已被 D35 取代（2026-12-07）**：第 2 条「未注入应用保留外部 UIA」、第 3 条「保留 `SharpSight.Capture` 与通用桌面截图」及依赖它们的设计已收敛为 WPF/Avalonia Agent-only；本条保留为历史背景。
+- 背景：用户要求参考 Avalonia DevTools MCP / Spyglass 的进程内 Agent 架构，为 WPF/Avalonia 提供不抢用户鼠标、键盘、焦点与前台窗口的 UI 自动化与截图；若可行性成立则正式废弃 RDP Child Session。
+- 决策：
+  1. 新增 `SharpSight.Agent.Core`（协议/发现/命名管道）+ `SharpSight.Agent.Wpf` + `SharpSight.Agent.Avalonia` 三个包；MCP host 仍为唯一服务器。
+  2. `ui_*` 对已注入应用优先走进程内 Agent；未注入应用保留外部 UIA。已注入应用失败时**不**静默回退到物理输入/UIA。
+  3. 截图优先框架原生 `RenderTargetBitmap`（支持遮挡/非前台/最小化），保留 `SharpSight.Capture` 作为未注入应用的通用能力。
+  4. **正式废弃 RDP Child Session 路线**：不再实现 RDP ActiveX、会话内 actuator、子会话投送及相关基础设施；D29/D31/D32 中依赖 RDP 隔离的部分由本条覆盖，历史调研文档保留为记录。
+  5. CLR 调试暂停目标进程时，UI 工具直接返回明确限制，不自动继续、不无限等待。
+- 实测依据（2026-12-07，本机）：WPF 与 Avalonia 12.2.1 均在不激活窗口、不移动光标的情况下完成绑定提交、AutomationPeer 调用、路由指针事件；`RenderTargetBitmap` 在遮挡/非前台/最小化下均输出真实内容；仅 Avalonia 还原最小化窗口会改变前台。
+- 覆盖关系：**覆盖 D29（桌面隔离暂不实施）、D31（RDP 重启）、D32（功能优先、允许短暂接管焦点）** 中与 UI 隔离/物理输入相关的结论；D30 的能力族默认全开不变；CLR 调试相关能力不受影响。
+- 日期：2026-12-07。来源：用户「运行时 Agent 架构重构」需求 + 本轮 spike 实测。
 
 ## D33 · 移除 debug_verify 场景复验（用户 2026-10-24）
 - 背景：agent 实际使用中从未用到 `debug_verify`（用户原话「agent 场景我从来没见过用过」）；该模块生产代码 4 个文件 1322 行（占宿主 9606 行的 13.8%）、测试 1116 行，另占一个 CI 分片，且每次改 `ui_*`/断点/求值语义都要同步它的场景 schema。
@@ -11,6 +110,8 @@
 - 日期：2026-10-24。来源：用户「全部移除掉，还能简化优化我们项目」「agent 场景我从来没见过用过」。
 
 ## D32 · 功能优先：回到共享桌面，允许短暂接管焦点（用户 2026-10-24）
+
+> **已被 D34 覆盖（2026-12-07）**：WPF/Avalonia 改走进程内运行时 Agent，不再以「允许短暂接管焦点」为前提；其中第 3 条物理输入白名单又由 D35 整体移除（不再有系统物理输入）。本条仅保留历史背景。
 - 背景：RDP Child Session 隔离链路已实测可行（见 `research/08-rdp-child-session-spike.md`），但用户决定**先不做隔离**，按「共享桌面」推进；明确「不打扰用户」降级为次要目标，**功能第一**。
 - 决策：
   1. `ui_input` 增加 `commit`（默认 true）：写入后把焦点移出目标控件，触发应用的 LostFocus 提交（WPF `TextBox.Text` 默认 `UpdateSourceTrigger=LostFocus`，只调 ValuePattern 时 ViewModel 拿不到新值）；该步会激活目标窗口。纯写不打扰传 `commit=false`。
@@ -21,6 +122,8 @@
 - 日期：2026-10-24。来源：用户「先按照抢桌面做，优先完成功能，不打扰用户降级，功能是第一优先级别」。
 
 ## D31 · 桌面隔离重启：改用 RDP Child Session 做独立验证（用户 2026-10-24）
+
+> **已废弃（D34，2026-12-07）**：RDP Child Session 路线不再实施；本条仅保留历史背景。
 - 背景：D29 把桌面隔离列为「本轮不做」后，用户重新要求「agent 全权操作 UI 自动化、不抢用户操作」，并明确**投影画面必须流畅、填满必须等比例不变形**（排除 PrintWindow 与拉伸）。
 - 决策：
   1. 隔离载体定为 **RDP Child Session**（官方 loopback 子会话，ActiveX 自带画面传输/编码/显示），不再走 `CreateDesktop`、离屏窗口 + WGC 等路径（已实测不可行：WPF 离屏不重绘、WGC 抓不到隐藏桌面）。
@@ -32,6 +135,8 @@
 - 日期：2026-10-24。来源：用户「继续先完善demo」+ 本轮实测。
 
 ## D30 · 能力族开关改为「默认全开 + 可选裁剪」，反编译恒启用（用户 2026-10-23）
+
+> 历史决策。冻结树仍采用此行为，Phase 08 完全移除，见 [D40](#d40--重整全局规范与开发路线)。
 - 背景：D3（`--features` 门控，2026-10-15 spec §8）原本默认只开 `decompile`，理由之一是「AI 调试会抢用户操作」。但门控只是不注册工具，用户照 README 开启后行为不变——它并不构成安全边界；反过来，默认只开反编译会让 agent 看不到动态调试/UI/截图三族，产品在工具目录里退化成反编译器。
 - 决策：
   1. **未指定 `--features` → 全部能力族启用**（`FeatureFamily.All`）。
@@ -44,6 +149,8 @@
 
 
 ## D29 · 桌面/会话隔离「不抢用户操作」暂不实施（用户 2026-10-23）
+
+> **已被 D34 覆盖（2026-12-07）**：不抢用户操作的落地方案改为进程内运行时 Agent；本条保留历史调研结论。
 - 背景：用户提出「AI 调试时经常抢用户操作」，要求把目标进程放到独立窗口/桌面。调研见 `research/07-desktop-isolation-options.md`（9 类形态 + 同类产品 + 本地源码取证）。
 - 决策（**本轮不做**，只留结论与入口）：
   1. 验收口径是**不抢用户的鼠标/键盘/焦点**，不是「用户看不见窗口」——可见性不计。
@@ -66,6 +173,8 @@
 - 日期：2026-10-23。来源：用户指令「WEB 功能从冻结变为完全移除。项目里 web 可视化零命中 完全移除」。
 
 ## D27 · 握手 ServerInstructions 恢复覆盖全部能力族（fix wave，2026-09-24）
+
+> 历史决策。Phase 08 实测确定握手、描述和工具披露的分工，见 [D40](#d40--重整全局规范与开发路线)。
 - 背景：`docs/planning/reviews/2026-09-24-handshake-coverage-review.md` 审查发现，自 D12 把握手改为「触发条件导向、去掉工具一览」后，工具面已从「两类」扩到四族（静态分析 / 动态调试 / UI 自动化 / 视觉监视）却未同步握手——UI 自动化 `ui_*` 与一键复验 `debug_verify` 在握手中无任何触发条件、agent 无从发现；简介句也仍写死「两类能力」。
 - 决策①（握手正文）：恢复覆盖全部能力族——简介句改为「四族能力」；「## 何时使用」补齐 UI 自动化（`ui_find`→`ui_action`/`ui_input`→`ui_wait`→`ui_get`）、`debug_verify` 一键复验、`debug_set` 现场改值、`debug_run_to` 运行到目标、`debug_evaluate`/`debug_object`/`debug_timeline` 等触发条件；兜底前缀句补齐 `ui`/`screenshot` 及未带前缀的静态工具。
 - 决策②（纪律）：**改 MCP 工具面（新增/删除能力族或独立工作流）必须同步握手 `AppText.HandshakeFeatureIntro` 与回归断言** `DotNetDebuggerMcpCmdTests.HandshakeFeatureIntro_覆盖全部能力族触发条件`——已写入根 `AGENTS.md`「关键约束」。
@@ -73,18 +182,27 @@
 - 日期：2026-09-24。来源：审查 `docs/planning/reviews/2026-09-24-handshake-coverage-review.md`（P0-1 / P0-2 / P0-3 / P1-1 / P1-2 / P2-1 / P2-2）。
 
 ## D26 · DB1 停点 message 内容脱敏（fix wave，2026-09-10）
+
+> **已失效（Phase 08）**：调试数据通用自动脱敏已取消，停点 message 原样返回；本条仅保留历史背景。现行边界见[当前架构](../architecture-current.md#调试数据与凭证)与[目标架构](../architecture-target.md#phase-08-调试数据与凭证)。
+
 - 决策：停点 `message`（异常 Message）**改按内容形态脱敏**——`SensitiveValueRedactor.Redact(null, stop.Message)` 仅内容判定（name=null，不按名），命中给占位符；普通 message 原样。影响 `debug_state`/`debug_wait`/`debug_continue` 的停点现场输出。
 - 覆盖关系：本项**覆盖 D17①「异常 Message 不脱敏」**的旧决定——安全审查（P0-1）指出异常文本常内嵌连接串/Token（`Password=…`、`Authorization: Bearer …`），与 `$exception` 变量脱敏行为不一致。
 - 边界：Web 监视器与 CLI `-dbg` **仍不脱敏**（本地人类观看席，同 D17② 口径）。
 - 日期：2026-09-10。来源：审查 `docs/planning/reviews/2026-09-10-sensitive-value-redactor-review.md` P0-1。
 
 ## D25 · W3 数据断点立项拍板（用户 2026-09-09）
+
+> **未实施**：后续 spike 实测 A/B 均不可行，`dataPath` 未落地，已知写入点改用条件断点；本条仅保留历史背景。
+
 - 决策①（节奏）：现在出实施计划，**spike 为 Task0**（A ValueBreakpoint / B OnDataBreakpoint 现代创建端 / 降级 三问实测），后续按三选一分支走（分支在计划写死），本会话不实跑 spike。
 - 决策②（入口）：`debug_breakpoint_set` 加 `dataPath` 参数（A/B 任一可行时），复用 hitCount/condition/断点清单/移除体系。
 - 决策③（降级）：A/B 均不可行 → 只写结论说明（局限 + 已知写入点用条件断点比较指引）进 spec/README 并转 ROADMAP；**不写新 Engine 代码**。
 - 日期：2026-09-09。来源：spec `docs/planning/specs/2026-09-08-w3-data-breakpoint.md`（已转正冻结）。
 
 ## D24 · V1 一键复验闭环 debug_verify 拍板（用户 2026-09-09）
+
+> **已失效（D33）**：`debug_verify` 与场景 JSON 已整块移除；本条仅保留历史背景。
+
 - 决策①（编译步）：v1 含**可选 build**；编译产物**自动定位**——build 成功后 verify 用 `dotnet msbuild <project> -p:Configuration=<config> -getProperty:TargetPath` 拿产物绝对路径并启动，**agent 不写路径/不查 TFM**（用户明确：编译后产物路径直接可得，不需要 agent 去查）；`target.commandLine` 写「exe 文件名+参数」（无 build 字段时支持完整路径/PATH 命令）；文件名与产物不一致中文提示；build 失败即停返错误摘要（绝不启动旧产物）。
 - 决策②（场景载体）：**文件路径** `debug_verify(scenarioPath)`（.json 文件，可仓库复用；V2 录制承接同格式）。
 - 决策③（失败策略）：**fail-fast**。
@@ -93,6 +211,9 @@
 - 日期：2026-09-09。来源：spec `docs/planning/specs/2026-09-08-v1-verify-loop.md`（已转正冻结）。
 
 ## D23 · U1 ui_invoke action 扩展 + ui_scroll（用户 2026-09-09 追加拍板）
+
+> **已失效（D35 / U1A）**：右键/双击与物理滚轮已移除，`ui_scroll` 不再存在；交互改由语义动词、命令与单次路由事件承担。本条仅保留历史背景。
+
 - 决策：只左键点击无法覆盖自动化场景（右键菜单/双击树项/长列表滚动定位）——v1 由三件套扩为**四件套**：
   - `ui_invoke` 加 `action = click(默认)/rightClick/doubleClick`：click 仍 InvokePattern 优先、坐标兜底；rightClick/doubleClick 无 UIA pattern，**一律物理鼠标**（`Mouse.RightClick/DoubleClick`，FlaUI main 源码已核实），返回明示「物理右键/双击可能触发系统级行为」。
   - 新 `ui_scroll(容器 index/name/type 或缺省窗口首可滚区, direction=up/down, lines=3)`：v1 **物理滚轮 `Mouse.Scroll(lines)`**（覆盖自绘/无 ScrollPattern）；ScrollPattern 自动滚动、横向、滚到控件可见（ScrollItemPattern）列 v1.5。
@@ -124,6 +245,9 @@
 - 日期：2026-09-09。来源：spec `docs/planning/specs/2026-09-08-db2-named-whitelist.md`（已转正冻结）。
 
 ## D17 · DB1 变量敏感脱敏层边界（用户 2026-09-09 拍板）
+
+> **已失效（Phase 08）**：DB1 通用脱敏已移除，本条仅保留历史背景；现行边界见[当前架构](../architecture-current.md#调试数据与凭证)与[目标架构](../architecture-target.md#phase-08-调试数据与凭证)。
+
 - 决策①（覆盖范围）：v1 脱敏所有**读值渲染出口**——debug_variables 全量/children、debug_evaluate 标量+children、带变量渲染的 trace/停点上下文，外加**表达式级**绕过（debug_evaluate 表达式末段标识符敏感即脱敏）；**不脱敏**目标自身控制台输出（debug_output/timeline log）与异常 Message。
 - 决策②（Web）：脱敏只在宿主 MCP 渲染层；Web 监视器（本地人类观看席）不同步。
 - 决策③（规则）：移植 DebugMCP `secretRedaction.ts` 双模式全集——按名归一化 exact-match（小写去 `_`/`-`/空格，非子串）+ 按内容形态正则（PEM/JWT/AWS/GitHub/Bearer/连接串等）+ trivial/null 不动；占位符与单次提示用中文。

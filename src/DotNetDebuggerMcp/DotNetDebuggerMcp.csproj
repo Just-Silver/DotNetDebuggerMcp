@@ -26,10 +26,6 @@
     <!-- PackageReleaseNotes 由 CI（build.yml，打 v* tag 时）注入指向 GitHub Release 页的链接，日志详情看 Release，勿在此硬编码 -->
     <GenerateDocumentationFile>True</GenerateDocumentationFile>
 
-    <!-- 进程默认 DPI 感知用清单声明而非运行时 API（官方推荐，见 SetProcessDpiAwarenessContext 文档）：
-         进程一启动即 Per-Monitor V2，消除「须在任何 DPI 相关调用之前设置」的时机风险。
-         库侧 EnsureDpi 仍保留（本库其它消费者无此清单）。 -->
-    <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
   <!-- Include additional files for browsing the MCP server. -->
@@ -43,18 +39,39 @@
     <!-- Microsoft.NET.Sdk 不带 Hosting/Console 日志实现：MCP host 由宿主自建（Web SDK 移除后需显式引用） -->
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.13" />
     <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.13" />
-    <PackageReference Include="ModelContextProtocol" Version="2.2.0" />
+    <PackageReference Include="ModelContextProtocol" Version="2.4.1" />
   </ItemGroup>
 
-  <!-- U1 UI 自动化：FlaUI 引用随 SharpSight.UiAutomation 库（ProjectReference 传递解析），
-       宿主不再直引 FlaUI.Core/FlaUI.UIA3 —— FlaUIVersion 版本号集中在库 csproj。 -->
   <ItemGroup>
     <ProjectReference Include="..\DotNetDebugger.Decompiler\DotNetDebugger.Decompiler.csproj" />
     <ProjectReference Include="..\DotNetDebugger.Engine\DotNetDebugger.Engine.csproj" />
     <ProjectReference Include="..\DotNetDebugger.Session\DotNetDebugger.Session.csproj" />
-    <ProjectReference Include="..\SharpSight.Capture\SharpSight.Capture.csproj" />
-    <ProjectReference Include="..\SharpSight.UiAutomation\SharpSight.UiAutomation.csproj" />
+    <ProjectReference Include="..\SharpSight.Agent.Core\SharpSight.Agent.Core.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <AgentPayload Include="..\SharpSight.Agent.StartupHook\SharpSight.Agent.StartupHook.csproj" PayloadFolder="agents" />
+    <AgentPayload Include="..\SharpSight.Agent.Wpf\SharpSight.Agent.Wpf.csproj" PayloadFolder="agents\wpf" />
+    <AgentPayload Include="..\SharpSight.Agent.Avalonia\SharpSight.Agent.Avalonia.csproj" PayloadFolder="agents\avalonia" />
+    <ProjectReference Include="@(AgentPayload)" ReferenceOutputAssembly="false" Private="false" PrivateAssets="all" />
+  </ItemGroup>
+
+  <Target Name="AssignAgentPayloadPaths" BeforeTargets="AssignTargetPaths">
+    <MSBuild Projects="@(AgentPayload)" Targets="GetTargetPath"
+             Properties="Configuration=$(Configuration);Platform=$(Platform)"
+             RemoveProperties="TargetFramework;RuntimeIdentifier;SelfContained;PublishSingleFile;PublishTrimmed;PublishAot">
+      <Output TaskParameter="TargetOutputs" ItemName="AgentPayloadOutput" />
+    </MSBuild>
+    <ItemGroup>
+      <Content Include="@(AgentPayloadOutput)">
+        <TargetPath>%(PayloadFolder)\%(Filename)%(Extension)</TargetPath>
+        <Pack>false</Pack>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </Content>
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <InternalsVisibleTo Include="DotNetDebuggerMcp.Tests" />

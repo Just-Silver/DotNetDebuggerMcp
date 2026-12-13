@@ -14,6 +14,9 @@ public sealed class CallbackHandler
     private readonly DebugEngineCore _core;
     private readonly BreakpointManager _breakpoints;
     private volatile ExceptionBreakpointFilter? _exceptionFilter;
+    // 观察捕获（Phase 04 显式开关，有界预算）：仅命令泵线程读写（Set/Get 经 PostAsync 投泵）
+    private volatile bool _exceptionCapture;
+    private readonly ExceptionCaptureBudget _captureBudget = new();
 
     // attach/launch 初始停：置位时除 ExitProcess 外一切事件不 Continue（进程停在初始同步点供配置）。
     // 外部首次 ContinueAsync 清此标志。
@@ -30,6 +33,25 @@ public sealed class CallbackHandler
 
     /// <summary>设置 first-chance 异常过滤器（null=全部放行）。</summary>
     public void SetExceptionFilter(ExceptionBreakpointFilter? filter) => _exceptionFilter = filter;
+
+    /// <summary>
+    /// 开关异常观察捕获（Phase 04）：开启=按真实回调阶段记录证据（不暂停进程），重新开启重置 500 条预算；
+    /// 关闭即停止记录。达上限由 <see cref="TryObserveException"/> 自动停止并显式报告（与停点决策独立）。
+    /// </summary>
+    public void SetExceptionCapture(bool enabled)
+    {
+        if (enabled) _captureBudget.Reset();
+        _exceptionCapture = enabled;
+    }
+
+    /// <summary>异常调试配置快照（debug_exceptions status 的当前状态；命令泵内读取）。</summary>
+    public ExceptionDebugConfig GetExceptionConfig()
+    {
+        var (count, limitReached) = _captureBudget.Snapshot();
+        var filter = _exceptionFilter;
+        return new ExceptionDebugConfig(filter is not null, filter?.TypeName, _exceptionCapture,
+            count, limitReached, ExceptionCaptureBudget.Limit);
+    }
 
     /// <summary>外部首次 Continue 清除初始停（由 DebugEngineCore.ContinueAsync 调用）。</summary>
     public void ReleaseInitialHold() => _initialHold = false;
@@ -134,29 +156,84 @@ public sealed class CallbackHandler
 
     /// <summary>
     /// 处理异常回调。返回 true = 已停。
-    /// 仅在 FIRST_CHANCE 阶段决策停/跳（USER_FIRST_CHANCE/CATCH_HANDLER_FOUND 是同一异常传播的后续阶段，
-    /// 重复停/重复计数只会干扰调试）；过滤器 null = 全部放行（含 UNHANDLED，保持 v1 行为）。
-    /// 匹配语义：异常类型全名与过滤名相等或以「.过滤名」结尾（忽略大小写）——不匹配则发 skipped 事件后放行
-    /// （Session 计数，供 debug_wait 给不命中反馈；对齐 sharpdbg「不停即 Continue」模式）。
+    /// 停点决策严格限定 FIRST_CHANCE（USER_FIRST_CHANCE/CATCH_HANDLER_FOUND/UNHANDLED 是同一异常传播的后续阶段，
+    /// 重复停/重复计数只会干扰调试）：过滤器 null = 放行（含 UNHANDLED，保持 v1「默认不暂停所有异常」）；
+    /// 过滤器命中 → 停（ExceptionHit 携带真实阶段），不命中 → ExceptionSkipped 后放行（Session 计数给 debug_wait 反馈）。
+    /// 观察捕获（显式开关）与停点决策**独立**：filter 命中/跳过的 first-chance 同样按预算记录 ExceptionObserved
+    /// （不停进程、有界预算，达上限自动停止并显式报告一次）；停点分支已读的证据复用，同一次回调只读一遍。
+    /// 证据读取按阶段如实上报：CurrentException/类型/消息读取失败带 EvidenceError，不吞错、不伪称 empty。
+    /// 匹配语义：异常类型全名与过滤名相等或以「.过滤名」结尾（忽略大小写）。
     /// </summary>
     private bool HandleException2(Exception2CorDebugManagedCallbackEventArgs e)
     {
-        if (e.EventType != CorDebugExceptionCallbackType.DEBUG_EXCEPTION_FIRST_CHANCE) return false;
-        if (_exceptionFilter is null) return false; // 未设过滤器：放行
+        var phase = MapPhase(e.EventType);
+        var filter = _exceptionFilter;
+        var stopped = false;
+        ExceptionEvidence? evidence = null;
 
-        var info = e.Thread.CurrentException is { } excValue ? _core.ReadCurrentExceptionInfo(excValue) : null;
-        var typeName = info?.TypeName ?? "<unknown>";
-        if (!_exceptionFilter.Matches(typeName))
+        if (phase == ExceptionPhase.FirstChance && filter is not null)
         {
-            _core.PublishExceptionSkipped(e.Thread.Id, typeName, info?.Message);
-            return false; // 不停：落到默认 Continue
+            var firstEvidence = _core.ReadExceptionEvidence(e.Thread);
+            evidence = firstEvidence;
+            if (!filter.Matches(firstEvidence.TypeName))
+            {
+                _core.PublishExceptionSkipped(e.Thread.Id, firstEvidence.TypeName, firstEvidence.Message, phase, firstEvidence.Error);
+                // 不停：落到默认 Continue
+            }
+            else
+            {
+                var top = _core.ReadTopFrame(e.Thread);
+                _core.PublishExceptionHit(e.Thread.Id, firstEvidence.TypeName, firstEvidence.Message, top, phase, firstEvidence.Error);
+                _core.PublishState(DebugSessionState.Stopped, $"exception {firstEvidence.TypeName}");
+                stopped = true;
+            }
         }
 
-        var top = _core.ReadTopFrame(e.Thread);
-        _core.PublishExceptionHit(e.Thread.Id, typeName, info?.Message, top);
-        _core.PublishState(DebugSessionState.Stopped, $"exception {typeName}");
-        return true;
+        if (_exceptionCapture)
+        {
+            // 停点分支读过的证据直接复用，同一次回调只读一遍
+            var observeEvidence = evidence ?? _core.ReadExceptionEvidence(e.Thread);
+            TryObserveException(observeEvidence, phase, e.Thread.Id, () => _core.ReadTopFrame(e.Thread));
+        }
+        return stopped;
     }
+
+    /// <summary>
+    /// 观察捕获段（与停点决策独立，任何阶段共用）：预算内按真实阶段发布 ExceptionObserved（top 读取只在
+    /// 确认记录时发生）；最后一档额度用尽时该条仍记录，随后自动停止捕获并显式报告一次（重新 observe 可恢复）。
+    /// 返回 true = 本条已记录。
+    /// </summary>
+    internal bool TryObserveException(ExceptionEvidence evidence, ExceptionPhase phase, int threadId,
+        Func<FrameLocation?> readTop)
+    {
+        if (!_exceptionCapture) return false;
+        if (_captureBudget.TryConsume(out var limitJustReached))
+        {
+            _core.PublishExceptionObserved(threadId, evidence.TypeName, evidence.Message, readTop(), phase, evidence.Error);
+            if (limitJustReached) StopCaptureWithReport();
+            return true;
+        }
+        if (limitJustReached) StopCaptureWithReport(); // 正常流在最后一档已停止，此处仅防御
+        return false;
+    }
+
+    /// <summary>达上限自动停止捕获并显式报告（仅一次，由预算的首次达上限信号触发）。</summary>
+    private void StopCaptureWithReport()
+    {
+        _exceptionCapture = false;
+        _core.Log("warn", $"异常观察捕获已达上限 {ExceptionCaptureBudget.Limit} 条，已自动停止捕获"
+            + "（debug_exceptions(action=observe) 可重新开启，历史仍可在 debug_exceptions(action=status) 查询）");
+    }
+
+    /// <summary>ICorDebug 异常回调阶段 → 事件证据阶段（真实区分，不折叠）。</summary>
+    internal static ExceptionPhase MapPhase(CorDebugExceptionCallbackType t) => t switch
+    {
+        CorDebugExceptionCallbackType.DEBUG_EXCEPTION_FIRST_CHANCE => ExceptionPhase.FirstChance,
+        CorDebugExceptionCallbackType.DEBUG_EXCEPTION_USER_FIRST_CHANCE => ExceptionPhase.UserFirstChance,
+        CorDebugExceptionCallbackType.DEBUG_EXCEPTION_CATCH_HANDLER_FOUND => ExceptionPhase.CatchHandlerFound,
+        CorDebugExceptionCallbackType.DEBUG_EXCEPTION_UNHANDLED => ExceptionPhase.Unhandled,
+        _ => ExceptionPhase.Unknown,
+    };
 
     private static string SafeModuleName(CorDebugModule m)
     {

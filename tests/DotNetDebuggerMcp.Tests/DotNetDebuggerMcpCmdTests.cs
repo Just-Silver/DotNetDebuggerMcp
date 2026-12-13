@@ -1,5 +1,4 @@
 using DotNetDebuggerMcp;
-using DotNetDebuggerMcp.Configuration;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
@@ -97,7 +96,7 @@ public class DotNetDebuggerMcpCmdTests
     public void BuildServerInstructions_含更新报告_简介后接更新报告()
     {
         const string report = "DotNetDebuggerMcp 已是最新版本";
-        var text = DotNetDebuggerMcpCmd.BuildServerInstructions(FeatureFamily.All, report);
+        var text = DotNetDebuggerMcpCmd.BuildServerInstructions(report);
 
         Assert.StartsWith("## 服务器简介", text);
         Assert.Contains("## 何时使用", text);
@@ -108,92 +107,98 @@ public class DotNetDebuggerMcpCmdTests
     [Fact]
     public void BuildServerInstructions_报告为空_仅功能简介()
     {
-        var text = DotNetDebuggerMcpCmd.BuildServerInstructions(FeatureFamily.All, null);
+        var text = DotNetDebuggerMcpCmd.BuildServerInstructions(null);
         Assert.EndsWith("获取。", text); // 简介以使用约定末句收尾，无更新报告段
-        Assert.Equal(text, DotNetDebuggerMcpCmd.BuildServerInstructions(FeatureFamily.All, ""));
+        Assert.Equal(text, DotNetDebuggerMcpCmd.BuildServerInstructions(""));
     }
 
     [Fact]
-    public void 握手_启用族出现_未启用族不出现()
+    public void 握手_四族恒全量注入_不再按开关裁剪()
     {
-        var all = DotNetDebuggerMcpCmd.BuildServerInstructions(FeatureFamily.All, null);
-        Assert.Contains("动态调试", all);
-        Assert.Contains("ui_find", all);
-        Assert.Contains("screenshot", all);
-
-        var minimal = DotNetDebuggerMcpCmd.BuildServerInstructions(FeatureFamily.Decompile, null);
-        Assert.Contains("反编译", minimal);
-        Assert.DoesNotContain("debug_", minimal);
-        Assert.DoesNotContain("ui_find", minimal);
-        Assert.DoesNotContain("ui_action", minimal);
-        Assert.DoesNotContain("screenshot", minimal);
-        Assert.DoesNotContain("web_open", minimal);
-        Assert.DoesNotContain("Web 监视器", minimal);
+        // 服务端能力族开关已整体移除：握手恒包含四族简介/触发条件/工具前缀，
+        // 不再存在「只注入已启用族」的变体（旧护栏拆分到各族的 DoesNotContain 已删除）。
+        var text = DotNetDebuggerMcpCmd.BuildServerInstructions(null);
+        Assert.Contains("反编译/静态分析", text);
+        Assert.Contains("动态调试", text);
+        Assert.Contains("UI 调试", text);
+        Assert.Contains("原生截图", text);
+        Assert.Contains("debug_attach", text);
+        Assert.Contains("ui_find", text);
+        Assert.Contains("ui_command_execute", text);
+        Assert.Contains("screenshot", text);
+        Assert.Contains("## 何时使用", text);
+        Assert.Contains("## 使用约定", text);
     }
 
     [Fact]
-    public void 握手_未启用族的工具名不出现_各组合()
+    public void 握手_触发条件齐备()
     {
-        // spec §8.1/§8.6：disabled 族的工具名/触发词完全不出现（不只是单族 Decompile 情形）
-        var uiOnly = DotNetDebuggerMcpCmd.BuildServerInstructions(FeatureFamily.Ui, null);
-        Assert.DoesNotContain("debug_attach", uiOnly);
-        Assert.DoesNotContain("debug_", uiOnly);
-        Assert.DoesNotContain("截图", uiOnly);
-        Assert.DoesNotContain("screenshot", uiOnly);
-
-        var screenshotOnly = DotNetDebuggerMcpCmd.BuildServerInstructions(FeatureFamily.Screenshot, null);
-        Assert.DoesNotContain("ui_find", screenshotOnly);
-        Assert.DoesNotContain("ui_action", screenshotOnly);
-        Assert.DoesNotContain("debug_", screenshotOnly);
-
-        var debugOnly = DotNetDebuggerMcpCmd.BuildServerInstructions(FeatureFamily.Debug, null);
-        Assert.DoesNotContain("ui_find", debugOnly);
-        Assert.DoesNotContain("screenshot", debugOnly);
-
-        // 启用时对应触发词出现
-        var all = DotNetDebuggerMcpCmd.BuildServerInstructions(FeatureFamily.All, null);
-        Assert.Contains("debug_attach", all);
-        Assert.Contains("ui_find", all);
-        Assert.Contains("截图", all);
-    }
-
-    [Fact]
-    public void 握手_全关_不注入能力简介()
-    {
-        var none = DotNetDebuggerMcpCmd.BuildServerInstructions(FeatureFamily.None, null);
-        Assert.DoesNotContain("## 何时使用", none);
-    }
-
-    [Fact]
-    public void 握手_启用族触发条件齐备()
-    {
-        var text = DotNetDebuggerMcpCmd.BuildServerInstructions(FeatureFamily.All, null);
+        var text = DotNetDebuggerMcpCmd.BuildServerInstructions(null);
         // 触发条件导向：逐族断言「何时使用」，新增能力族漏进握手时本测试失败；仍不逐条列工具
         Assert.Contains("反编译", text);       // 静态分析族
         Assert.Contains("动态调试", text);     // 调试核心
         Assert.Contains("debug_run_to", text); // 调试扩展：运行到目标
         Assert.Contains("debug_set", text);    // 调试扩展：现场改值
         Assert.Contains("debug_evaluate", text);
+        Assert.Contains("debug_exceptions(action=set)", text);
+        Assert.Contains("action=observe", text);
         Assert.Contains("ui_find", text);      // UI 自动化族
         Assert.Contains("ui_action", text);
+        Assert.Contains("ui_launch", text);
+        Assert.Contains("ui_hit_test", text);
+        Assert.Contains("ui_wheel_event", text);
+        Assert.Contains("ui_binding_inspect", text); // 绑定诊断：属性级检查
+        Assert.Contains("ui_layout", text);
+        Assert.Contains("ui_property_source", text);
+        Assert.Contains("ui_appearance", text);
+        Assert.Contains("ui_resource_declarations", text);
+        Assert.Contains("ui_binding_errors", text);  // 绑定诊断：持续错误历史
+        Assert.Contains("ui_runtime_logs", text);
+        Assert.Contains("属性等于期望值或相对基线变化时，用 ui_wait", text);
+        Assert.Contains("ui_binding_update", text);  // 绑定诊断：显式更新
+        Assert.Contains("ui_property_watch", text);  // 属性诊断：有界观察
+        Assert.Contains("ui_datacontext", text);     // 运行时对象：DataContext 证据
+        Assert.Contains("ui_object_inspect", text);  // 运行时对象：成员结构检查
+        Assert.Contains("ui_object_read", text);     // 运行时对象：按引用读值
+        Assert.Contains("ui_object_watch", text);    // 运行时对象：有界观察
+        Assert.Contains("ui_command_inspect", text); // 运行时命令：发现/CanExecute/票据
+        Assert.Contains("ui_command_execute", text); // 运行时命令：一次性票据执行
+        Assert.Contains("非求值", text);              // 默认不调用业务 getter/CanExecute
+        Assert.Contains("一次性", text);              // 票据消费即失效、不重试
+        Assert.Contains("业务完成", text);           // 更新请求已派发 ≠ 业务完成
+        Assert.Contains("Unsupported", text);        // 旧 Agent 能力保护引导
         Assert.Contains("screenshot", text);   // 视觉/监视
-        // 视觉族细分触发条件（阶段一 screenshot 通用化：漏一族即失败，spec §9/R20）
-        Assert.Contains("显示器", text);        // 多显示器寻址
-        Assert.Contains("前台", text);          // foreground / windowTitle=@active
-        Assert.Contains("客户区", text);        // clientArea
-        Assert.Contains("句柄", text);          // hwnd
-        Assert.Contains("元素", text);          // mode=element（UIA 元素级截图）
-        Assert.Contains("includeCursor", text); // 光标
-        Assert.Contains("原点", text);          // origin/scale 坐标元数据
-        Assert.Contains("frameId", text);       // 代际护栏（ui_find ↔ ui_action/screenshot）
-        Assert.Contains("screenshot(mode=list-displays)", text); // 视觉族发现：显示器清单（喂 display）
-        Assert.Contains("screenshot(mode=list-windows)", text);  // 视觉族发现：窗口清单（喂 hwnd/windowTitle/processId）
-        // P1–P6（2026-10-15）：冻结态可读栈 / clickPoint 物理输入声明 / ui_* 观测扰动
-        Assert.Contains("冻结", text);          // P1：attach/launch 冻结态即可读栈
-        Assert.Contains("clickPoint", text);   // P3：显式真实点击开关
-        Assert.Contains("观测扰动", text);     // P6：ui_* 注入 UIA 客户端声明
+        Assert.Contains("窗口或元素", text);
+        Assert.Contains("原生子表面", text);
+        Assert.Contains("原点", text);
+        Assert.Contains("frameId", text);
+        Assert.Contains("冻结", text);
+        Assert.Contains("raise-click", text);
+        Assert.Contains("allowForegroundChange", text);
+        Assert.Contains("allRoots", text);
+        Assert.Contains("tree", text);
+        Assert.Contains("OutcomeUnknown", text);
+        Assert.Contains("runtime_history", text); // 运行时证据查询：握手必须给 agent 可见入口
         Assert.Contains("## 何时使用", text);
         Assert.DoesNotContain("## 工具一览", text);
+    }
+
+    /// <summary>
+    /// Phase02-R1 P2-01 命令票据语义合同：握手是 agent 判断「何时该用本服务器」的唯一通道，
+    /// 票据一次性边界、新票据非幂等、OutcomeUnknown 先独立核验、ExecuteReturned 仅返回、
+    /// CanExecute/显式 getter 有副作用，都必须在握手里可见，否则 agent 会按「可自动重试」误用。
+    /// </summary>
+    [Fact]
+    public void 握手_命令票据语义合同()
+    {
+        var text = DotNetDebuggerMcpCmd.BuildServerInstructions(null);
+        Assert.Contains("TicketUnavailable", text);          // 本次未执行的边界
+        Assert.Contains("不能判断此前请求", text);           // 不推断旧请求（含 OutcomeUnknown）结果
+        Assert.Contains("不幂等", text);                     // 新票据 = 新的业务执行，不是重试
+        Assert.Contains("不要自动重新签发", text);           // OutcomeUnknown 禁止重签再执行
+        Assert.Contains("ExecuteReturned", text);            // 仅 Execute 返回
+        Assert.Contains("不代表业务完成", text);
+        Assert.Contains("重复读取", text);                   // CanExecute/显式 getter 有副作用、WPF 重核重复读取
     }
 
     /// <summary>

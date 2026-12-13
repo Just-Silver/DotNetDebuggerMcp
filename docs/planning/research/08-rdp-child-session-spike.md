@@ -3,6 +3,8 @@
 
 # RDP Child Session 实测（spike 记录）
 
+> **已废弃（2026-12-07，D34）**：RDP Child Session 路线正式放弃，不再实现 RDP ActiveX/会话内 actuator/子会话投送。WPF/Avalonia 改用进程内运行时 Agent。本文仅保留为实测历史记录。
+
 > 结论随实测追加。每条都标注「怎么测的 + 观测到什么」，无法复现的推断不写入。
 
 ## 1. 目的与 demo 代码

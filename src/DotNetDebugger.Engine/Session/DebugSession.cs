@@ -9,10 +9,14 @@ namespace DotNetDebugger.Engine.Session;
 /// </summary>
 public sealed class DebugSession : IAsyncDisposable
 {
-    private readonly string _sessionId = Guid.NewGuid().ToString("N");
+    private readonly string _sessionId;
     private readonly DebugEngineCore _core;
 
-    private DebugSession(DebugEngineCore core) => _core = core;
+    private DebugSession(string sessionId, DebugEngineCore core)
+    {
+        _sessionId = sessionId;
+        _core = core;
+    }
 
     /// <summary>启动新进程并附加（早期断点能力）。commandLine 为目标可执行文件路径（可带参数）。
     /// P7：conditionEvaluator 为条件断点求值器（Session 注入 P6 表达式求值；null=会话不支持条件断点）。
@@ -29,7 +33,9 @@ public sealed class DebugSession : IAsyncDisposable
 
     private static async Task<DebugSession> CreateAsync(Func<DebugEngineCore, Task> start, IBreakpointConditionEvaluator? conditionEvaluator, ISourceLineBreakpointResolver? sourceLineResolver, CancellationToken ct)
     {
-        var core = new DebugEngineCore(conditionEvaluator, sourceLineResolver);
+        // 会话 id 在构造核心前生成，事件与 DebugSession.SessionId 共用同一值（事件身份单一来源）。
+        var sessionId = Guid.NewGuid().ToString("N");
+        var core = new DebugEngineCore(sessionId, conditionEvaluator, sourceLineResolver);
         try
         {
             await start(core).ConfigureAwait(false);
@@ -40,7 +46,7 @@ public sealed class DebugSession : IAsyncDisposable
             await core.DisposeAsync().ConfigureAwait(false);
             throw;
         }
-        return new DebugSession(core);
+        return new DebugSession(sessionId, core);
     }
 
     /// <summary>会话 id（DebugEvent.SessionId）。</summary>
@@ -125,13 +131,27 @@ public sealed class DebugSession : IAsyncDisposable
         => _core.EvaluatePathAsync(threadId, rootName, segments, ct);
 
     /// <summary>
+    /// 单次投泵的纯读求值入口（表达式求值门面）：整个求值只占一条泵命令，多次路径解析共享同一停点快照，
+    /// 不会被排在其后的命令插队改变停点帧。read 在命令泵线程内同步调用，只做纯计算 + pathResolver 直读，
+    /// 不得再入命令泵/会话（再入=死锁）。
+    /// </summary>
+    public Task<DebugEvalResult> EvaluateOnPumpAsync(Func<PathValueResolver, DebugEvalResult> read, CancellationToken ct = default)
+        => _core.EvaluateOnPumpAsync(read, ct);
+
+    /// <summary>
     /// 按路径写值（W1 debug_set 引擎底座，停顿时有效）：与 EvaluatePathAsync 同款路径解析，
     /// 末段按 DebugWriteValue 分派——Null=引用置空 / Scalar=值类型按目标元素类型转换写 /
     /// CopyPath=引用重定向到源路径对象。返回写前/写后回显；失败抛中文提示异常。
     /// 写进程内存有崩目标风险（调用方明示），只写读链路已证明可定位的目标。
+    /// <para><paramref name="expectedStopSerial"/> 非 null 时做停点身份校验：采集停点之后进程已继续或停在别处
+    /// 则抛 <see cref="DebugPathWriteNotExecutedException"/>（目标内存未改动）。宿主应传采集时读到的停点序号。</para>
     /// </summary>
-    public Task<DebugWriteResult> SetPathValueAsync(int threadId, string rootName, IReadOnlyList<PathSegment> segments, DebugWriteValue value, CancellationToken ct = default)
-        => _core.SetPathValueAsync(threadId, rootName, segments, value, ct);
+    public Task<DebugWriteResult> SetPathValueAsync(int threadId, string rootName, IReadOnlyList<PathSegment> segments, DebugWriteValue value,
+        CancellationToken ct = default, long? expectedStopSerial = null)
+        => _core.SetPathValueAsync(threadId, rootName, segments, value, ct, expectedStopSerial);
+
+    /// <summary>当前停点序号（写值命令的采集基线；0 = 尚无停点）。宿主据此把写绑定到采集时的停点。</summary>
+    public long StopSerial => _core.StopSerial;
 
     /// <summary>
     /// 按路径定位对象/数组并做受控递归展开（D1 debug_object 引擎底座，停顿时有效）：路径复用 P6 文法
@@ -151,6 +171,18 @@ public sealed class DebugSession : IAsyncDisposable
     /// <summary>清除异常断点（全部异常放行）。</summary>
     public Task ClearExceptionBreakpointsAsync(CancellationToken ct = default)
         => _core.SetExceptionFilterAsync(null, ct);
+
+    /// <summary>
+    /// 开关异常观察捕获（Phase 04）：开启=按真实回调阶段（first-chance/user-first-chance/catch-handler/unhandled）
+    /// 记录 ExceptionObserved 证据事件——**不暂停进程**；会话内有界预算 500 条，达上限自动停止并显式报告，
+    /// 重新开启恢复预算。关闭即停止记录。
+    /// </summary>
+    public Task SetExceptionCaptureAsync(bool enabled, CancellationToken ct = default)
+        => _core.SetExceptionCaptureAsync(enabled, ct);
+
+    /// <summary>异常调试配置快照（过滤器/捕获开关/预算——debug_exceptions status 的当前状态数据源）。</summary>
+    public Task<ExceptionDebugConfig> GetExceptionConfigAsync(CancellationToken ct = default)
+        => _core.GetExceptionConfigAsync(ct);
 
     public ValueTask DisposeAsync() => _core.DisposeAsync();
 }

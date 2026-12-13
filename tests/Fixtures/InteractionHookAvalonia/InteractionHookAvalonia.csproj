@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>AvaloniaInteractionSample</AssemblyName>
+    <RootNamespace>AvaloniaInteractionSample</RootNamespace>
+    <AvaloniaVersion Condition="'$(AvaloniaVersion)' == ''">12.2.1</AvaloniaVersion>
+    <IsAvalonia12 Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(AvaloniaVersion)', '12.0.0'))">true</IsAvalonia12>
+    <DefineConstants Condition="'$(IsAvalonia12)' == 'true'">$(DefineConstants);AVA12</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Win32" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Skia" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.HarfBuzz" Version="$(AvaloniaVersion)" Condition="'$(IsAvalonia12)' == 'true'" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="$(AvaloniaVersion)" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../InteractionAvaloniaSample/App.cs" Link="App.cs" />
+    <Compile Include="../InteractionAvaloniaSample/WindowBuilder.cs" Link="WindowBuilder.cs" />
+    <Compile Include="../InteractionProbes/AvaloniaInteractionProbes.cs" Link="InteractionProbes/AvaloniaInteractionProbes.cs" />
+  </ItemGroup>
+</Project>

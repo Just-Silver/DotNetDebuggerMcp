@@ -187,5 +187,46 @@ public class DecompileCacheTests
         Assert.Equal(6, stats.TotalBytes); // "bbbbb" → 5 + 1
     }
 
+    [Fact]
+    public void 回源期间文件版本变化_不写入旧版本键()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "DotNetDebuggerMcp.Cache." + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var file = Path.Combine(dir, "a.dll");
+        File.WriteAllText(file, "v1");
+        try
+        {
+            var cache = new DecompileCache();
+            var staleKey = cache.BuildKey(file, "sig");
+
+            // 回源期间同路径文件被替换：旧版本键不得写回新内容
+            File.WriteAllText(file, "version-2");
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddMinutes(1));
+
+            Assert.False(cache.TryPutCurrent(staleKey, Lines("old")));
+            Assert.Null(cache.Get(staleKey));
+
+            var freshKey = cache.BuildKey(file, "sig");
+            Assert.NotEqual(staleKey, freshKey);
+            Assert.True(cache.TryPutCurrent(freshKey, Lines("new")));
+            Assert.NotNull(cache.Get(freshKey));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void 指纹不可取_跳过缓存()
+    {
+        var cache = new DecompileCache();
+        var key = cache.BuildKey(Path.Combine(Path.GetTempPath(), "no-such-" + Guid.NewGuid().ToString("N") + ".dll"), "sig");
+        Assert.Equal("", key.Fingerprint); // 文件不存在 → 无法区分版本
+
+        Assert.False(cache.TryPutCurrent(key, Lines("x")));
+        Assert.Null(cache.Get(key));
+    }
+
     private static List<string> Lines(params string[] lines) => lines.ToList();
 }

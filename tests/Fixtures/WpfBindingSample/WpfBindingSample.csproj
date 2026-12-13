@@ -8,4 +8,10 @@
     <AssemblyName>WpfBindingSample</AssemblyName>
     <RootNamespace>WpfBindingSample</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\SharpSight.Agent.Wpf\SharpSight.Agent.Wpf.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../VisualProbes/WpfVisualProbes.cs" Link="VisualProbes/WpfVisualProbes.cs" />
+  </ItemGroup>
 </Project>

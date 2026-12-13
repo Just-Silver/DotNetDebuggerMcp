@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>ClrQueueWpf</AssemblyName>
+    <RootNamespace>WpfBindingSample</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Page Include="../WpfBindingSample/MainWindow.xaml" Link="MainWindow.xaml" />
+    <Compile Include="../WpfBindingSample/MainWindow.xaml.cs" Link="MainWindow.xaml.cs" />
+    <Compile Include="../VisualProbes/WpfVisualProbes.cs" Link="VisualProbes/WpfVisualProbes.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../src/SharpSight.Agent.Wpf/SharpSight.Agent.Wpf.csproj" />
+  </ItemGroup>
+</Project>

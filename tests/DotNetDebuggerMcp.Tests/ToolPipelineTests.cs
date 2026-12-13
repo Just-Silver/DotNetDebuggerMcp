@@ -374,6 +374,137 @@ public class ToolPipelineTests
         Assert.Equal(DecompileKind.Il, il.Request.Kind);
     }
 
+    [Fact]
+    public async Task 首调者取消_不影响并发等待者回源结果()
+    {
+        // 共享回源的所有权必须独立于单个调用者：首调者取消只放弃它自己的等待，不得把并发等待者一起打成失败
+        var probeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new ManualResetEventSlim();
+        var cache = new DecompileCache();
+        var probe = new Func<ToolCommand, CancellationToken, string>((_, _) =>
+        {
+            probeStarted.TrySetResult();
+            gate.Wait();
+            return "public class Shared { }";
+        });
+        var pipeline = new ToolPipeline(cache, probe);
+        var command = new ToolCommand(SamplesDll, new DecompileRequest(DecompileKind.Type, "Shared"));
+
+        using var starterCts = new CancellationTokenSource();
+        var starter = pipeline.ExecuteAsync(command, "", TimeSpan.FromSeconds(30), starterCts.Token);
+        await probeStarted.Task; // 首调者已启动共享回源
+        var waiter = pipeline.ExecuteAsync(command, "", TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        starterCts.Cancel(); // 首调者取消（MCP 客户端取消调用）
+        var starterResult = await starter;
+        Assert.Contains("反编译失败", starterResult.Text); // 首调者自己得到超时/取消提示
+
+        gate.Set(); // 放行共享回源
+        var waiterResult = await waiter;
+        Assert.DoesNotContain("反编译失败", waiterResult.Text); // 等待者不受首调者取消影响
+        Assert.NotNull(cache.Get(cache.BuildKey(command.Assembly, command.Signature)));
+    }
+
+    [Fact]
+    public async Task 等待者超时_以自身timeout返回提示且不影响首调者回源()
+    {
+        // 等待者用自己的 timeout 约束自己的等待：不会被首调者的长 timeout 拖住，也不拖垮共享回源
+        var probeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new ManualResetEventSlim();
+        var cache = new DecompileCache();
+        var probe = new Func<ToolCommand, CancellationToken, string>((_, _) =>
+        {
+            probeStarted.TrySetResult();
+            gate.Wait();
+            return "public class Shared { }";
+        });
+        var pipeline = new ToolPipeline(cache, probe);
+        var command = new ToolCommand(SamplesDll, new DecompileRequest(DecompileKind.Type, "Shared"));
+
+        var starter = pipeline.ExecuteAsync(command, "", TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await probeStarted.Task;
+        var waiter = pipeline.ExecuteAsync(command, "", TimeSpan.Zero, TestContext.Current.CancellationToken);
+
+        gate.Set(); // 放行共享回源（等待者的零超时不应依赖回源何时结束）
+        var waiterResult = await waiter;
+        Assert.Contains("反编译失败", waiterResult.Text);
+        Assert.Contains("超时", waiterResult.Text);
+
+        var starterResult = await starter;
+        Assert.DoesNotContain("反编译失败", starterResult.Text); // 首调者仍拿到回源结果
+        Assert.NotNull(cache.Get(cache.BuildKey(command.Assembly, command.Signature)));
+    }
+
+    [Fact]
+    public async Task 首调短超时_不阻断后入等待者的共享回源()
+    {
+        // 共享回源预算独立于任一等待者：首调短超时只放弃它自己的等待，后入且预算充足的等待者仍拿到结果
+        var probeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new ManualResetEventSlim();
+        var cache = new DecompileCache();
+        var probe = new Func<ToolCommand, CancellationToken, string>((_, _) =>
+        {
+            probeStarted.TrySetResult();
+            gate.Wait();
+            return "public class Shared { }";
+        });
+        var pipeline = new ToolPipeline(cache, probe);
+        var command = new ToolCommand(SamplesDll, new DecompileRequest(DecompileKind.Type, "Shared"));
+
+        var starter = pipeline.ExecuteAsync(command, "", TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+        await probeStarted.Task; // 共享回源已启动（预算 1 秒）
+        var waiter = pipeline.ExecuteAsync(command, "", TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        var starterResult = await starter;
+        Assert.Contains("反编译失败", starterResult.Text); // 首调自己的 1 秒预算用尽
+
+        gate.Set(); // 放行共享回源
+        var waiterResult = await waiter;
+        Assert.DoesNotContain("反编译失败", waiterResult.Text); // 后入等待者不被首调短超时打垮
+        Assert.NotNull(cache.Get(cache.BuildKey(command.Assembly, command.Signature)));
+    }
+
+    [Fact]
+    public async Task 共享回源仍在执行_后到同key请求复用同一次回源()
+    {
+        // 探针内的同步等待必须有界：断言提前失败时，回源线程仍会自行退出，不留下永久阻塞线程
+        var probeBound = TimeSpan.FromSeconds(30);
+        var awaitBound = TimeSpan.FromSeconds(10);
+        var releaseProbe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int callCount = 0;
+        using var cache = new DecompileCache();
+        var probe = new Func<ToolCommand, CancellationToken, string>((_, _) =>
+        {
+            Interlocked.Increment(ref callCount);
+            probeStarted.TrySetResult();
+            releaseProbe.Task.Wait(probeBound);
+            return "public class Shared { }";
+        });
+        var pipeline = new ToolPipeline(cache, probe);
+        var command = new ToolCommand(SamplesDll, new DecompileRequest(DecompileKind.Type, "Shared"));
+
+        try
+        {
+            var starter = pipeline.ExecuteAsync(command, "", TimeSpan.FromMilliseconds(200), TestContext.Current.CancellationToken);
+            await probeStarted.Task.WaitAsync(awaitBound, TestContext.Current.CancellationToken);
+            var starterResult = await starter.WaitAsync(awaitBound, TestContext.Current.CancellationToken);
+            Assert.Contains("反编译失败", starterResult.Text);
+
+            var later = pipeline.ExecuteAsync(command, "", TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            releaseProbe.TrySetResult();
+            var laterResult = await later.WaitAsync(awaitBound, TestContext.Current.CancellationToken);
+
+            Assert.DoesNotContain("反编译失败", laterResult.Text);
+            Assert.Equal(1, callCount); // 条目提前移除时这里会变成 2
+            Assert.NotNull(cache.Get(cache.BuildKey(command.Assembly, command.Signature)));
+        }
+        finally
+        {
+            releaseProbe.TrySetResult(); // 幂等：任何失败路径都放行探针
+        }
+    }
+
     /// <summary>
     /// 以 1MB 小缓存重建 AppServices（Cache/Pipeline 同源），测试结束恢复默认。
     /// </summary>

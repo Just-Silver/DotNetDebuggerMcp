@@ -32,7 +32,7 @@ public static class InterfaceUsageTool
     [McpServerTool]
     [Description("输出接口的一次性组合视图：实现者（includeIndirect=true 含间接实现者）、方法体调用接口成员的调用点、签名引用该接口的类型——无需再分别调 hierarchy/call_edges/dependencies。空段输出（无）。非接口类型会提示改用 hierarchy。")]
     public static Task<string> InterfaceUsage(
-        [Description(ToolParameterText.AssemblyParam)] string assembly = "",
+        [Description(ToolParameterText.AssemblyParam)] string assembly,
         [Description("接口类型全名（必填），格式与 list_types 输出一致")] string typeName = "",
         [Description("是否包含全部间接实现者（如接口的子接口、实现者及其子类，默认 false）")] bool includeIndirect = false,
         [Description(ToolParameterText.LinesParam)] string lines = "",

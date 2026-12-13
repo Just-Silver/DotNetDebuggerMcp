@@ -1,705 +1,515 @@
 using System.Diagnostics;
-using System.Drawing;
-using DotNetDebuggerMcp.Configuration;
+using System.Text.RegularExpressions;
+using DotNetDebuggerMcp.Tools.Debugger;
 using DotNetDebuggerMcp.Tools.Screenshot;
-using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
-using SharpSight.Capture;
-using SharpSight.UiAutomation;
+using SharpSight.Agent.Core;
 using Xunit;
 
 namespace DotNetDebuggerMcp.Tests;
 
 /// <summary>
-/// screenshot 工具单测（screenshot 计划 T6；spec §3 契约、§5 错误全表、§6.3 测试策略）。
-/// 经 MCP 协议真实往返（DebugMcpToolsTests.ConnectAsync/CallAsync 同款基建）。
-/// screen/region 真实抓取在锁屏/安全桌面环境会被系统拒绝 BitBlt——按 spec §6.4 探测 Skip 不红
-/// （window 模式走 WGC/PrintWindow 不受影响，锁屏下仍恒跑）。
-/// [Collection("AppServices")]：MCP 连接与 AppServices 静态状态（含 `AppConfig` 的落盘阈值/目录 seam
-/// `ConfigureForTest`），按 tests/AGENTS 纪律串行。
+/// screenshot 工具只保留运行时 Agent 路径后的契约测试：
+/// auto 只推断 window/element，缺目标或 Agent 明确失败，不提供屏幕/桌面截图；
+/// 每个失败都有结果行；窗口标题必须对实际渲染窗口负责且多个同名窗口拒绝；
+/// frameId 只使用同一份快照，名称查找不走旧快照；显式落盘失败不得退回内联图片。
+/// [Collection("AppServices")]：与其它宿主工具测试串行，避免静态 seam 与子进程截图互相干扰。
 /// </summary>
 [Collection("AppServices")]
 public sealed class ScreenshotToolTests
 {
+    [Fact]
+    public async Task ElementIndexWithoutFrameIsRejectedBeforeTargetDiscovery()
+    {
+        var result = await ScreenshotTool.Screenshot(mode: "element", processId: int.MaxValue,
+            element: "0", timeoutSeconds: 0, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Contains("必须同时传", result.Text());
+        Assert.Contains("结果: Rejected", result.Text());
+        Assert.Null(ImageOf(result));
+    }
+
     private static readonly byte[] PngMagic = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
-    private static string UiSampleAppExe => Path.Combine(
-        Path.GetDirectoryName(TestDataPaths.TestSamplesDll)!, "UiSampleApp", "UiSampleApp.exe");
+    private static string WpfSampleExe => Path.Combine(
+        Path.GetDirectoryName(TestDataPaths.TestSamplesDll)!, "WpfBindingSample", "WpfBindingSample.exe");
 
-    private static ImageContentBlock? ImageOf(CallToolResult r)
-        => r.Content.OfType<ImageContentBlock>().FirstOrDefault();
+    private static ImageContentBlock? ImageOf(CallToolResult result)
+        => result.Content.OfType<ImageContentBlock>().FirstOrDefault();
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-    private const int SwMinimize = 6;   // SW_MINIMIZE
+    private static string TempPng()
+        => Path.Combine(Path.GetTempPath(), $"screenshot-agent-final-{Guid.NewGuid():N}.png");
 
-    // ===== 启动/清理（UiSampleApp 独立副本；UseShellExecute=true 不继承管道句柄=排空纪律，spike 实测）=====
-
-    private static Process LaunchUiSampleApp()
-    {
-        KillLeftoverUiSampleApps();
-        if (!File.Exists(UiSampleAppExe))
-            throw new FileNotFoundException("UiSampleApp.exe 不存在，请先运行 generate-testdata.ps1", UiSampleAppExe);
-        return Process.Start(new ProcessStartInfo(UiSampleAppExe)
-        {
-            WorkingDirectory = Path.GetDirectoryName(UiSampleAppExe)!,
-            UseShellExecute = true,
-        })!;
-    }
-
-    private static void KillUiSampleApp(Process app)
-    {
-        try { if (!app.HasExited) app.Kill(entireProcessTree: true); } catch { /* 已退出忽略 */ }
-        KillLeftoverUiSampleApps();
-    }
-
-    private static void KillLeftoverUiSampleApps()
-    {
-        foreach (var p in Process.GetProcessesByName("UiSampleApp"))
-            try { p.Kill(entireProcessTree: true); } catch { /* 忽略 */ }
-    }
-
-    // ===== screen 可用性探测（锁屏/无头 Skip，spec §6.4）=====
-
-    private static bool? _screenAvailable;
-
-    private static async Task<bool> ScreenAvailableAsync(McpClient mcp)
-    {
-        if (_screenAvailable is null)
-        {
-            var probe = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-            {
-                ["mode"] = "screen",
-            });
-            _screenAvailable = probe.Text().Contains("目标:   屏幕", StringComparison.Ordinal);
-        }
-        return _screenAvailable.Value;
-    }
-
-    private static async Task SkipIfScreenUnavailableAsync(McpClient mcp)
-    {
-        if (!await ScreenAvailableAsync(mcp))
-            Assert.Skip("屏幕不可用（锁屏/安全桌面/无头环境拒绝 BitBlt），spec §6.4 预案");
-    }
-
-    // ===== 参数校验（spec §5.2 逐条文案）=====
+    // ===== 参数面与失败结果行（不接触桌面）=====
 
     [Fact]
-    public async Task ListWindowsMode_ReturnsWindowList()
+    public async Task AutoMode_WithoutTarget_FailsInsteadOfScreenCapture()
     {
-        var r = await ScreenshotTool.Screenshot(mode: "list-windows", cancellationToken: TestContext.Current.CancellationToken);
+        var result = await ScreenshotTool.Screenshot(cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.True(r.IsError != true, r.Text());
-        Assert.Contains("可见顶层窗口", r.Text());
+        Assert.True(result.IsError != true, result.Text());
+        Assert.Contains("未指定截图目标", result.Text());
+        Assert.Contains("不提供屏幕/桌面截图路径", result.Text());
+        Assert.Contains("结果: NotExecuted", result.Text());
+        Assert.Null(ImageOf(result));
     }
 
     [Fact]
-    public async Task ListDisplaysMode_ReturnsDisplayList()
+    public async Task ExplicitScreenMode_IsRejected()
     {
-        var r = await ScreenshotTool.Screenshot(mode: "list-displays", cancellationToken: TestContext.Current.CancellationToken);
+        var result = await ScreenshotTool.Screenshot(mode: "screen", cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.True(r.IsError != true, r.Text());
-        Assert.Contains("显示器", r.Text());
+        Assert.True(result.IsError != true, result.Text());
+        Assert.Contains("mode 无效", result.Text());
+        Assert.Contains("auto/window/element", result.Text());
+        Assert.Contains("结果: Rejected", result.Text());
+        Assert.Null(ImageOf(result));
     }
 
     [Fact]
-    public async Task InvalidMode_ReturnsSpecMessage()
+    public async Task WindowMode_WithElement_IsRejected()
     {
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-        {
-            ["mode"] = "box",
-        });
-        Assert.True(r.IsError != true, r.Text());
-        Assert.Equal("mode 无效：\"box\"（可选 auto/screen/display/window/foreground/region/element/list-displays/list-windows）。", r.Text());
+        var result = await ScreenshotTool.Screenshot(
+            mode: "window", element: "colorProbe", cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(result.IsError != true, result.Text());
+        Assert.Contains("mode=window", result.Text());
+        Assert.Contains("element", result.Text());
+        Assert.Contains("结果: Rejected", result.Text());
+        Assert.Null(ImageOf(result));
     }
 
     [Fact]
-    public async Task RegionMalformed_AllThreeForms_ReturnSpecMessage()
+    public async Task ElementMode_WithoutElement_IsRejected()
     {
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        const string malformed = "region 格式应为 \"x,y,w,h\"（坐标为 mode=screen 返回图像素，原点左上）。";
-        const string sizeInvalid = "region 的宽/高必须为正整数（当前 w 或 h ≤ 0；\"x,y,w,h\" 格式本身没错）。";
+        var result = await ScreenshotTool.Screenshot(
+            mode: "element", processId: 1234, cancellationToken: TestContext.Current.CancellationToken);
 
-        // 段数不够 / 非整数 / 空 → 格式错
-        foreach (var bad in new[] { "1,2,3", "a,b,c,d", "" })
-        {
-            var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-            {
-                ["mode"] = "region",
-                ["region"] = bad,
-            });
-            Assert.True(r.IsError != true, r.Text());
-            Assert.Equal(malformed, r.Text());
-        }
-
-        // 宽/高非正 → 取值错（P6：格式没问题，避免 agent 反复改格式）
-        foreach (var bad in new[] { "1,2,-3,4", "1,2,0,4", "0,0,0,0" })
-        {
-            var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-            {
-                ["mode"] = "region",
-                ["region"] = bad,
-            });
-            Assert.True(r.IsError != true, r.Text());
-            Assert.Equal(sizeInvalid, r.Text());
-        }
+        Assert.True(result.IsError != true, result.Text());
+        Assert.Contains("需提供 element", result.Text());
+        Assert.Contains("结果: Rejected", result.Text());
+        Assert.Null(ImageOf(result));
     }
 
     [Fact]
-    public async Task Window_NoSelector_NoSession_ReturnsPrompt()
+    public async Task MissingAgent_FailsWithoutDesktopFallback()
     {
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();   // 新连接默认无活动会话
-        var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-        {
-            ["mode"] = "window",   // 默认已改为 auto；此处显式 window 验证无选择器提示
-        });
-        Assert.True(r.IsError != true, r.Text());
-        Assert.Contains("请提供 processId 或 windowTitle 定位窗口", r.Text());
+        const int deadPid = 4185100;
+        var result = await ScreenshotTool.Screenshot(
+            processId: deadPid, timeoutSeconds: 0, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(result.IsError != true, result.Text());
+        Assert.Contains("未发现可用 Agent，无法确认是否已注入", result.Text());
+        Assert.Contains("仅支持已注入", result.Text());
+        Assert.Contains("不提供屏幕/桌面截图路径", result.Text());
+        Assert.Contains("结果: NotExecuted", result.Text());
+        Assert.Null(ImageOf(result));
     }
 
-    // ===== 模式推断 / 显示器映射 / 兼容性（纯逻辑 + MCP 校验，无 GUI）=====
+    [Fact]
+    public async Task ExplicitMissingInstance_ReportsUnknownInjectionAndNotExecuted()
+    {
+        var result = await ScreenshotTool.Screenshot(
+            instance: $"missing-{Guid.NewGuid():N}",
+            timeoutSeconds: 0,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(result.IsError != true, result.Text());
+        Assert.Contains("未发现可用 Agent，无法确认是否已注入", result.Text());
+        Assert.Contains("本次未向 Agent 发送任何请求", result.Text());
+        Assert.Contains("结果: NotExecuted", result.Text());
+        Assert.Null(ImageOf(result));
+    }
+
+    [Fact]
+    public void ResolveMode_OnlyInfersWindowOrElement()
+    {
+        Assert.Equal("element", ScreenshotTool.ResolveMode("auto", "colorProbe", 0, "", ""));
+        Assert.Equal("window", ScreenshotTool.ResolveMode("auto", "", 42, "", ""));
+        Assert.Equal("window", ScreenshotTool.ResolveMode("auto", "", 0, "标题", ""));
+        Assert.Equal("window", ScreenshotTool.ResolveMode("auto", "", 0, "", "instance-id"));
+        Assert.Equal("", ScreenshotTool.ResolveMode("auto", "", 0, "", ""));
+
+        // 显式 mode 原样返回，由工具入口统一校验。
+        Assert.Equal("screen", ScreenshotTool.ResolveMode("screen", "", 0, "", ""));
+        Assert.Equal("element", ScreenshotTool.ResolveMode("element", "", 42, "", ""));
+    }
 
     [Theory]
-    [InlineData("element", "", "", "", "", "element")]
-    [InlineData("auto", "", "123456", "", "", "window")]
-    [InlineData("auto", "primary", "", "", "", "display")]
-    [InlineData("auto", "", "", "", "10,10,50,50", "region")]
-    [InlineData("auto", "", "", "", "", "screen")]
-    [InlineData("auto", "", "", "notepad", "", "window")]
-    [InlineData("auto", "2", "", "", "", "display")]
-    public void ResolveMode_Matrix(string mode, string display, string hwnd, string title, string region, string expected)
-        => Assert.Equal(expected, ScreenshotTool.ResolveMode(mode, display, hwnd, title, region));
+    [InlineData("WPF 失焦提交探针", "失焦", true)]
+    [InlineData("WPF 失焦提交探针", "探针", true)]
+    [InlineData("WPF 失焦提交探针", "别的窗口", false)]
+    [InlineData("", "任意", false)]
+    public void TitleMatches_RequiresActualWindowTitle(string actual, string requested, bool expected)
+        => Assert.Equal(expected, ScreenshotTool.TitleMatches(actual, requested));
+
+    // ===== 窗口候选选择 =====
 
     [Fact]
-    public void ResolveMode_ElementAndProcessId_AndPriority()
+    public void SelectWindowRoot_DuplicateTitles_AreRejectedNotFirst()
     {
-        Assert.Equal("element", ScreenshotTool.ResolveMode("auto", "", "", "", "", "7"));
-        Assert.Equal("window", ScreenshotTool.ResolveMode("auto", "", "", "", "", processId: 42));
-        // element 优先级最高（即使同时给了 display/hwnd）
-        Assert.Equal("element", ScreenshotTool.ResolveMode("auto", "primary", "123", "", "", "7"));
-        // 显式 mode 覆盖推断
-        Assert.Equal("screen", ScreenshotTool.ResolveMode("screen", "primary", "123", "", "", "7"));
-    }
-
-    [Fact]
-    public void TryParseRegion_FourInts_PositiveSizes()
-    {
-        Assert.True(ScreenshotTool.TryParseRegion("10,20,30,40", out var rect, out _));
-        Assert.Equal(new Rectangle(10, 20, 30, 40), rect);
-        Assert.True(ScreenshotTool.TryParseRegion(" 1 , 2 , 3 , 4 ", out var trimmed, out _));
-        Assert.Equal(new Rectangle(1, 2, 3, 4), trimmed);
-        Assert.False(ScreenshotTool.TryParseRegion("1,2,3", out _, out var malformed));     // 段数不够 → 格式错
-        Assert.False(malformed);
-        Assert.False(ScreenshotTool.TryParseRegion("a,b,c,d", out _, out var notNumber));   // 非整数 → 格式错
-        Assert.False(notNumber);
-        Assert.False(ScreenshotTool.TryParseRegion("1,2,0,4", out _, out var zeroW));       // 取值非法（w=0）
-        Assert.True(zeroW);
-        Assert.False(ScreenshotTool.TryParseRegion("1,2,3,-4", out _, out var negH));       // 取值非法（h<0）
-        Assert.True(negH);
-    }
-
-    private static DisplayInfo Display(int index, bool primary, int x, int y, int w, int h)
-        => new(index, $@"\\.\DISPLAY{index + 1}", primary,
-            new Rectangle(x, y, w, h), new Rectangle(x, y, w, h), 1.0);
-
-    [Fact]
-    public void ResolveDisplayIndex_PrimaryLeftRightOneBasedAndErrors()
-    {
-        var displays = new[]
+        var roots = new AgentRoot[]
         {
-            Display(0, true, 0, 0, 1920, 1080),
-            Display(1, false, 1920, 0, 1280, 1024),
-            Display(2, false, -1280, 0, 1280, 1024),
+            new(1, "window", "Window", "同名窗口", false),
+            new(2, "window", "Window", "同名窗口", true),
         };
 
-        Assert.True(ScreenshotTool.TryResolveDisplayIndex(displays, "", out var i, out _));
-        Assert.Equal(0, i);                                        // 空 = 主屏
-        Assert.True(ScreenshotTool.TryResolveDisplayIndex(displays, "primary", out i, out _));
-        Assert.Equal(0, i);
-        Assert.True(ScreenshotTool.TryResolveDisplayIndex(displays, "2", out i, out _));
-        Assert.Equal(1, i);                                        // 1 基对外编号 → 0 基库索引
-        Assert.True(ScreenshotTool.TryResolveDisplayIndex(displays, "3", out i, out _));
-        Assert.Equal(2, i);
-        Assert.True(ScreenshotTool.TryResolveDisplayIndex(displays, "right", out i, out _));
-        Assert.Equal(1, i);
-        Assert.True(ScreenshotTool.TryResolveDisplayIndex(displays, "left", out i, out _));
-        Assert.Equal(2, i);
+        var selected = ScreenshotTool.SelectWindowRoot(roots, "同名窗口", out var error);
 
-        Assert.False(ScreenshotTool.TryResolveDisplayIndex(displays, "0", out _, out var err0));
-        Assert.Contains("display 无效", err0);
-        Assert.False(ScreenshotTool.TryResolveDisplayIndex(displays, "9", out _, out var err9));
-        Assert.Contains("display 无效", err9);
-        Assert.False(ScreenshotTool.TryResolveDisplayIndex(displays, "abc", out _, out var errA));
-        Assert.Contains("display 无效", errA);
+        Assert.Null(selected);
+        Assert.Contains("有 2 个窗口标题匹配", error);
+        Assert.Contains("不会自行取第一个", error);
     }
 
     [Fact]
-    public void ResolveDisplayIndex_LeftRightWithoutAdjacent_ReturnsError()
+    public void SelectWindowRoot_ExactTitleWinsOverSubstring()
     {
-        var single = new[] { Display(0, true, 0, 0, 800, 600) };
-        Assert.False(ScreenshotTool.TryResolveDisplayIndex(single, "left", out _, out var err));
-        Assert.Contains("没有相邻显示器", err);
-    }
-
-    [Fact]
-    public async Task IncompatibleCombos_ReturnError_NotSilentDrop()
-    {
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        var cases = new (Dictionary<string, object?> Args, string Expect)[]
+        var roots = new AgentRoot[]
         {
-            (new() { ["element"] = "保存", ["clientArea"] = true }, "clientArea"),
-            (new() { ["mode"] = "window", ["region"] = "1,2,3,4" }, "region"),
-            (new() { ["mode"] = "display", ["region"] = "1,2,3,4" }, "region"),
-            (new() { ["mode"] = "screen", ["hwnd"] = "123" }, "hwnd"),
-            (new() { ["mode"] = "screen", ["processId"] = 123 }, "processId"),
-            (new() { ["mode"] = "display", ["clientArea"] = true }, "clientArea"),
-            (new() { ["mode"] = "screen", ["element"] = "x" }, "element"),
-            (new() { ["mode"] = "foreground", ["processId"] = 123 }, "processId"),
+            new(1, "window", "Window", "报告 - 主窗口", false),
+            new(2, "window", "Window", "报告", false),
         };
-        foreach (var (args, expect) in cases)
-        {
-            var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", args);
-            Assert.True(r.IsError != true, r.Text());
-            Assert.Contains("参数不兼容", r.Text());
-            Assert.Contains(expect, r.Text());
-        }
+
+        var selected = ScreenshotTool.SelectWindowRoot(roots, "报告", out var error);
+
+        Assert.Equal("", error);
+        Assert.Equal(2, selected!.NodeId);
     }
 
     [Fact]
-    public async Task ElementMode_NoElement_ReturnsExplicitError()
+    public void SelectWindowRoot_NoMatchOrNonWindowRoot_IsRejected()
     {
-        // R24：mode=element 未给 element 必须显式报错，不得静默截取首个元素。
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-        {
-            ["mode"] = "element",
-        });
-        Assert.True(r.IsError != true, r.Text());
-        Assert.Contains("需提供 element", r.Text());
+        var onlyPopup = new AgentRoot[] { new(9, "root", "Popup", null, true) };
+        Assert.Null(ScreenshotTool.SelectWindowRoot(onlyPopup, "任意", out var noRoot));
+        Assert.Contains("未报告任何窗口根", noRoot);
+
+        var windows = new AgentRoot[] { new(1, "window", "Window", "甲", false) };
+        Assert.Null(ScreenshotTool.SelectWindowRoot(windows, "乙", out var noMatch));
+        Assert.Contains("不会改截其他窗口", noMatch);
+    }
+
+    // ===== 元素定位：真实 TopLevel 与截断判定 =====
+
+    [Fact]
+    public void SelectElementFromFind_UsesNodeTopLevelInsteadOfFirstWindowTitle()
+    {
+        var find = new AgentFindResult(
+            10, "甲", 2, false,
+            [
+                Node(100, topLevelId: 10, "colorProbe"),
+                Node(200, topLevelId: 20, "colorProbe"),
+            ],
+            [
+                new AgentRoot(10, "window", "Window", "甲", false),
+                new AgentRoot(20, "window", "Window", "乙", false),
+            ]);
+
+        var selected = ScreenshotTool.SelectElementFromFind(find, "colorProbe", "乙");
+        Assert.Equal(200, selected.Id);
+
+        var noTitle = Assert.Throws<AgentException>(() => ScreenshotTool.SelectElementFromFind(find, "colorProbe", null));
+        Assert.Contains("匹配到 2 个", noTitle.Message);
     }
 
     [Fact]
-    public async Task Window_ByMultiWindowPid_SelectsRealWindow_NotTinyHelper()
+    public void SelectElementFromFind_Truncated_IsRejected()
     {
-        // P0 回归（2026-09-28）：explorer 的 Z 序最前是 1×1 工具窗；必须在头部给出 `选择:` 行且选中窗口尺寸正常。
-        var explorer = System.Diagnostics.Process.GetProcessesByName("explorer").FirstOrDefault();
-        if (explorer is null) Assert.Skip("本环境没有 explorer 进程（非交互桌面会话），spec §6.4 预案");
+        var find = new AgentFindResult(
+            1, "窗口", 2, true,
+            [Node(1, topLevelId: 1, "x")],
+            [new AgentRoot(1, "window", "Window", "窗口", false)]);
 
-        var tmp = Path.Combine(Path.GetTempPath(), $"screenshot-pid-select-{Guid.NewGuid():N}.png");
+        var ex = Assert.Throws<AgentException>(() => ScreenshotTool.SelectElementFromFind(find, "x", null));
+        Assert.Contains("被截断", ex.Message);
+    }
+
+    // ===== 真实 Agent 截图 =====
+
+    [Fact]
+    public async Task WindowTitleMismatch_DoesNotCaptureAnotherWindow()
+    {
+        Assert.True(File.Exists(WpfSampleExe), "WpfBindingSample.exe 不存在，请先运行 generate-testdata.ps1");
+        using var app = Launch(WpfSampleExe);
         try
         {
-            await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-            var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-            {
-                ["mode"] = "window",
-                ["processId"] = explorer!.Id,
-                ["filePath"] = tmp,      // 落盘避免大图内联
-            });
-            Assert.True(r.IsError != true, r.Text());
-            Assert.Contains("选择:", r.Text());
-            // P0 回归：选中的不是无标题 1×1 助手窗（主窗可能最小化 → 160x28，故只排除 1×1 并校验标题非空）
-            var title = System.Text.RegularExpressions.Regex.Match(r.Text(), "目标:   窗口 \"([^\"]*)\"");
-            Assert.True(title.Success && title.Groups[1].Value.Length > 0, r.Text());
-            var m = System.Text.RegularExpressions.Regex.Match(r.Text(), @"尺寸:\s*(\d+)x(\d+)");
-            Assert.True(m.Success, r.Text());
-            Assert.True(int.Parse(m.Groups[1].Value) > 1 && int.Parse(m.Groups[2].Value) > 1, r.Text());
+            await WaitForAgentAsync(app.Id);
+            var result = await ScreenshotTool.Screenshot(
+                processId: app.Id,
+                windowTitle: "绝不存在的窗口标题-6d2f",
+                timeoutSeconds: 0,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.True(result.IsError != true, result.Text());
+            Assert.Contains("不会改截其他窗口", result.Text());
+            Assert.Contains("结果: Rejected", result.Text());
+            Assert.Null(ImageOf(result));
+        }
+        finally { Kill(app); }
+    }
+
+    [Fact]
+    public async Task FrameId_RejectsWindowTitleNotInSnapshot_AndKeepsFrameOnSuccess()
+    {
+        Assert.True(File.Exists(WpfSampleExe), "WpfBindingSample.exe 不存在，请先运行 generate-testdata.ps1");
+        using var app = Launch(WpfSampleExe);
+        var path = TempPng();
+        try
+        {
+            await WaitForAgentAsync(app.Id);
+            var find = await UiTools.UiFind(
+                process: app.Id.ToString(),
+                limit: 300,
+                cancellationToken: TestContext.Current.CancellationToken);
+            var frame = FrameOf(find);
+
+            var mismatch = await ScreenshotTool.Screenshot(
+                mode: "window",
+                processId: app.Id,
+                frameId: frame,
+                windowTitle: "绝不匹配的窗口标题-final",
+                timeoutSeconds: 0,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.Contains("frameId 快照的窗口标题", mismatch.Text());
+            Assert.Contains("不会改截其他窗口", mismatch.Text());
+            Assert.Contains("结果: Rejected", mismatch.Text());
+            Assert.Null(ImageOf(mismatch));
+
+            var ok = await ScreenshotTool.Screenshot(
+                mode: "window",
+                processId: app.Id,
+                frameId: frame,
+                windowTitle: "WPF 失焦提交探针",
+                filePath: path,
+                timeoutSeconds: 0,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.True(ok.IsError != true, ok.Text());
+            Assert.Contains($"帧:     {frame}", ok.Text());
+            Assert.True(File.Exists(path), ok.Text());
         }
         finally
         {
-            if (File.Exists(tmp)) File.Delete(tmp);
-        }
-    }
-
-    // ===== 代际护栏（ui_* frameId，spec §7.4；无 GUI，校验先于进程解析）=====
-
-    [Fact]
-    public async Task StaleFrameId_IsRejected_WithTeachingMessage()
-    {
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        var frames = UiAutomationService.Instance.Frames;
-        var stale = frames.Next();
-        frames.Next();                                   // 推进代际：stale 变旧帧
-
-        var argsByTool = new Dictionary<string, Dictionary<string, object?>>
-        {
-            ["ui_action"] = new() { ["process"] = "no-such-proc", ["verb"] = "invoke", ["frameId"] = stale },
-            ["ui_input"] = new() { ["process"] = "no-such-proc", ["value"] = "x", ["frameId"] = stale },
-            ["ui_get"] = new() { ["process"] = "no-such-proc", ["what"] = "name", ["frameId"] = stale },
-        };
-        foreach (var (tool, args) in argsByTool)
-        {
-            var r = await DebugMcpToolsTests.CallAsync(mcp, tool, args);
-            Assert.True(r.IsError != true, r.Text());
-            Assert.Contains("旧", r.Text());
-            Assert.Contains("ui_find", r.Text());
-        }
-    }
-
-    [Fact]
-    public async Task Screenshot_StaleFrameId_IsRejected()
-    {
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        var frames = UiAutomationService.Instance.Frames;
-        var stale = frames.Next();
-        frames.Next();
-        var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-        {
-            ["mode"] = "screen", ["frameId"] = stale,
-        });
-        Assert.True(r.IsError != true, r.Text());
-        Assert.Contains("旧", r.Text());
-        Assert.Contains("ui_find", r.Text());
-    }
-
-    // ===== window 模式（WGC/PrintWindow 锁屏可用，恒跑）=====
-
-    [Fact]
-    public async Task Window_PidHit_ReturnsPngImageBlock_WithHeader()
-    {
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        using var app = LaunchUiSampleApp();
-        try
-        {
-            var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-            {
-                ["processId"] = app.Id,
-                ["timeoutSeconds"] = 5,
-            });
-            Assert.True(r.IsError != true, r.Text());
-            Assert.Contains($"目标:   窗口 \"UiSample\" (pid={app.Id})", r.Text());
-            Assert.Contains("来源:   ", r.Text());                       // WGC/PrintWindow/BitBlt 任一，不过度断言（spec §6.2）
-            Assert.EndsWith("---", r.Text().TrimEnd('\r', '\n'));        // 行尾跨环境（\r\n/\n）
-
-            var img = ImageOf(r);
-            Assert.NotNull(img);
-            Assert.Equal("image/png", img!.MimeType);
-            Assert.True(img.DecodedData.Length > 8 && img.DecodedData.Span[..8].SequenceEqual(PngMagic));
-        }
-        finally { KillUiSampleApp(app); }
-    }
-
-    [Fact]
-    public async Task Window_PidMiss_TimesOut_ReturnsSpecMessage()
-    {
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        const int deadPid = 4185100;
-        var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-        {
-            ["processId"] = deadPid,
-            ["timeoutSeconds"] = 0,
-        });
-        Assert.True(r.IsError != true, r.Text());
-        Assert.Equal($"0 秒内未找到匹配的可见窗口（processId={deadPid}）。", r.Text());
-    }
-
-    // ===== element 模式端到端（spec §10：mode=element 对真实 UiSampleApp）=====
-
-    [Fact]
-    public async Task Element_ByName_ReturnsPngImageBlock_WithFrameId()
-    {
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        using var app = LaunchUiSampleApp();
-        try
-        {
-            var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-            {
-                ["mode"] = "element",
-                ["processId"] = app.Id,
-                ["element"] = "countButton",      // UiSampleApp 契约 AutomationId（Program.cs；定位按 Name/AutoId 子串）
-                ["timeoutSeconds"] = 5,
-            });
-            Assert.True(r.IsError != true, r.Text());
-            Assert.Contains("目标:   元素 ", r.Text());
-            Assert.Contains("帧:", r.Text());               // element 回填 FrameId（与 ui_find/ui_* 旧帧护栏闭环）
-            Assert.EndsWith("---", r.Text().TrimEnd('\r', '\n'));
-
-            var img = ImageOf(r);
-            Assert.NotNull(img);
-            Assert.Equal("image/png", img!.MimeType);
-            Assert.True(img.DecodedData.Length > 8 && img.DecodedData.Span[..8].SequenceEqual(PngMagic));
-        }
-        finally { KillUiSampleApp(app); }
-    }
-
-    [Fact]
-    public async Task Element_NotFound_DoesNotAdvanceFrame()
-    {
-        // D3 回归（2026-09-28）：失败/未命中的 element 查找（内部 50ms 轮询重试）不得推进全局帧号——
-        // 否则一次拼错控件名就把刚取得的有效 frameId 判成旧画面（实测曾 +46）。
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        using var app = LaunchUiSampleApp();
-        try
-        {
-            var f1 = await WaitFrameAsync(mcp, app.Id);          // 预热：等窗口就绪并取一帧
-            var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-            {
-                ["mode"] = "element",
-                ["processId"] = app.Id,
-                ["element"] = "NoSuchControlXYZ",
-                ["timeoutSeconds"] = 1,
-            });
-            Assert.True(r.IsError != true, r.Text());
-            Assert.Contains("未找到 element", r.Text());
-
-            var f2 = await WaitFrameAsync(mcp, app.Id);
-            Assert.Equal(f1 + 1, f2);      // 失败查找不产帧：只多了这次 ui_find 的那一帧
-        }
-        finally { KillUiSampleApp(app); }
-    }
-
-    /// <summary>经 MCP ui_find 取当前帧号（重试至窗口就绪；仅测试用）。</summary>
-    private static async Task<int> WaitFrameAsync(McpClient mcp, int pid)
-    {
-        string last = "";
-        for (var i = 0; i < 40; i++)
-        {
-            last = (await DebugMcpToolsTests.CallAsync(mcp, "ui_find",
-                new Dictionary<string, object?> { ["process"] = pid.ToString(), ["limit"] = 50 })).Text();
-            var m = System.Text.RegularExpressions.Regex.Match(last, @"frameId=(\d+)");
-            if (m.Success) return int.Parse(m.Groups[1].Value);
-            await Task.Delay(250, TestContext.Current.CancellationToken);
-        }
-        Assert.Fail($"ui_find 未返回 frameId（窗口未就绪）：{last}");
-        return 0;
-    }
-
-    [Fact]
-    public void IsActiveSpecial_CaseInsensitive()
-    {
-        // D5：@active 特值大小写不敏感（与「标题子串忽略大小写」一致）。
-        Assert.True(ScreenshotTool.IsActiveSpecial("@active"));
-        Assert.True(ScreenshotTool.IsActiveSpecial("@ACTIVE"));
-        Assert.True(ScreenshotTool.IsActiveSpecial("  @Active  "));
-        Assert.False(ScreenshotTool.IsActiveSpecial("@active2"));
-        Assert.False(ScreenshotTool.IsActiveSpecial(""));
-    }
-
-    [Fact]
-    public void ValidateCompatibility_ForegroundAcceptsActiveAnyCase()
-    {
-        Assert.Null(ScreenshotTool.ValidateCompatibility("foreground", "", "", "@ACTIVE", "", "", false, 0));
-        Assert.NotNull(ScreenshotTool.ValidateCompatibility("foreground", "", "", "别的标题", "", "", false, 0));
-    }
-
-    [Fact]
-    public void ResolveScreenshotPath_ExpandsEnvironmentVariables()
-    {
-        // D7：%VAR% 展开，否则会生成名为 "%TEMP%" 的字面目录。
-        var p = ScreenshotTool.ResolveScreenshotPath("%TEMP%\\shot.png", "region", 0);
-        Assert.DoesNotContain("%TEMP%", p);
-        Assert.EndsWith("shot.png", p);
-    }
-
-    [Fact]
-    public async Task Displays_ListsScaleRatio()
-    {
-        // D4：说明承诺「缩放比」，100% 也必须输出。
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?> { ["mode"] = "list-displays" });
-        Assert.True(r.IsError != true, r.Text());
-        if (r.Text().Contains("显示器: 0 台")) Assert.Skip("无显示器（无桌面会话）");
-        Assert.Contains("缩放", r.Text());
-    }
-
-    [Fact]
-    public async Task Window_ActiveSpecial_NamedAsForeground()
-    {
-        // D5+D6：@ACTIVE（大小写不敏感）应被识别为前台窗口，且头部与 mode=foreground 统一为「前台窗口」。
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-        {
-            ["mode"] = "window",
-            ["windowTitle"] = "@ACTIVE",
-            ["timeoutSeconds"] = 0,
-        });
-        Assert.True(r.IsError != true, r.Text());
-        if (r.Text().Contains("没有前台窗口")) Assert.Skip("无前台窗口（锁屏/无桌面会话）");
-        Assert.Contains("目标:   前台窗口 ", r.Text());
-    }
-
-    [Fact]
-    public async Task Window_Minimized_NotesMinimizedWithoutTinySizeClaim()
-    {
-        // D9：最小化主窗只给「已最小化」备注，不再多报「尺寸极小，可能不是目标主窗」；
-        // 若该窗口最小化后抓取直接失败，则验证 D2 的可执行文案（已最小化 → 先还原）。
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        using var app = LaunchUiSampleApp();
-        try
-        {
-            var hwnd = await WaitMainWindowAsync(app);
-            ShowWindow(hwnd, SwMinimize);            // 直接 Win32 最小化（不依赖 UIA WindowPattern）
-            await Task.Delay(500, TestContext.Current.CancellationToken);
-
-            var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-            {
-                ["mode"] = "window",
-                ["processId"] = app.Id,
-                ["timeoutSeconds"] = 2,
-            });
-            Assert.True(r.IsError != true, r.Text());
-            Assert.Contains("已最小化", r.Text());
-            if (!r.Text().Contains("无法抓取"))
-                Assert.DoesNotContain("尺寸极小", r.Text());
-        }
-        finally { KillUiSampleApp(app); }
-    }
-
-    /// <summary>等 UiSampleApp 主窗口句柄就绪（仅测试用）。</summary>
-    private static async Task<IntPtr> WaitMainWindowAsync(Process app)
-    {
-        for (var i = 0; i < 50; i++)
-        {
-            app.Refresh();
-            if (app.MainWindowHandle != IntPtr.Zero) return app.MainWindowHandle;
-            await Task.Delay(100, TestContext.Current.CancellationToken);
-        }
-        Assert.Fail("UiSampleApp 主窗口句柄未就绪");
-        return IntPtr.Zero;
-    }
-
-    // ===== screen/region 真实抓取（锁屏探测 Skip）=====
-
-    [Fact]
-    public async Task Screen_ReturnsPngImageBlock_WithTargetLine()
-    {
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        await SkipIfScreenUnavailableAsync(mcp);
-        var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-        {
-            ["mode"] = "screen",
-        });
-        Assert.True(r.IsError != true, r.Text());
-        Assert.Contains("目标:   屏幕", r.Text());
-        var img = ImageOf(r);
-        Assert.NotNull(img);
-        Assert.True(img!.DecodedData.Span[..8].SequenceEqual(PngMagic));
-    }
-
-    [Fact]
-    public async Task Region_FullyOutside_ReturnsSpecMessage()
-    {
-        // 屏外判定在 Engine 换算段（GetDC 之前），锁屏下恒可跑
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-        {
-            ["mode"] = "region",
-            ["region"] = "99999,99999,10,10",
-        });
-        Assert.True(r.IsError != true, r.Text());
-        Assert.Contains("完全在屏幕范围", r.Text());
-        Assert.Contains("之外", r.Text());
-    }
-
-    // ===== 落盘双轨（spec §5.1；window 模式锁屏安全）=====
-
-    [Fact]
-    public async Task ForcedFilePath_WritesFile_NoImageBlock()
-    {
-        await using var mcp = await DebugMcpToolsTests.ConnectAsync();
-        using var app = LaunchUiSampleApp();
-        var path = Path.Combine(Path.GetTempPath(), $"screenshot-test-{Guid.NewGuid():N}.png");
-        try
-        {
-            var r = await DebugMcpToolsTests.CallAsync(mcp, "screenshot", new Dictionary<string, object?>
-            {
-                ["processId"] = app.Id,
-                ["filePath"] = path,
-                ["timeoutSeconds"] = 5,
-            });
-            Assert.True(r.IsError != true, r.Text());
-            Assert.Contains($"已落盘: {Path.GetFullPath(path)}", r.Text());
-            Assert.Single(r.Content);                                   // 仅文本块，无 image
-            Assert.True(File.Exists(path), $"落盘文件不存在: {path}（返回文本: {r.Text()}）");
-            var bytes = File.ReadAllBytes(path);
-            Assert.True(bytes.AsSpan(0, 8).SequenceEqual(PngMagic), $"文件 magic 不符: {Convert.ToHexString(bytes.Take(8).ToArray())}");
-        }
-        finally
-        {
-            KillUiSampleApp(app);
+            Kill(app);
             try { File.Delete(path); } catch { /* 忽略 */ }
         }
     }
 
     [Fact]
-    public async Task AutoFallback_OverThreshold_WritesDefaultDir_NoImageBlock()
+    public async Task ExplicitFilePathWriteFailure_FailsWithoutInlineImage()
     {
-        // 阈值降为 1 字节 → 任何截图都触发「超限自动落盘」分支（spec §10 落盘/2MB seam；spike C 结论）。
-        // 直调工具方法而非经 MCP：宿主测试的 MCP 传输是 StdioClientTransport（server 为子进程），
-        // 进程内注入的 AppConfig seam 影响不到子进程——只有 in-process 直调才能覆盖该分支。
-        var dir = Path.Combine(Path.GetTempPath(), $"screenshot-autofallback-{Guid.NewGuid():N}");
-        AppConfig.ConfigureForTest(inlineImageBase64Bytes: 1, screenshotsDirOverride: dir);
+        Assert.True(File.Exists(WpfSampleExe), "WpfBindingSample.exe 不存在，请先运行 generate-testdata.ps1");
+        using var app = Launch(WpfSampleExe);
+        var directory = Path.Combine(Path.GetTempPath(), $"screenshot-agent-final-dir-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
         try
         {
-            using var app = LaunchUiSampleApp();
-            try
-            {
-                var r = await ScreenshotTool.Screenshot(processId: app.Id, timeoutSeconds: 5,
-                    cancellationToken: TestContext.Current.CancellationToken);
-                Assert.True(r.IsError != true, r.Text());
-                Assert.Null(ImageOf(r));                                  // 自动落盘 → 仅文本，无 image 块（未指定 filePath）
-                Assert.Contains("已落盘: ", r.Text());
+            await WaitForAgentAsync(app.Id);
+            // 把目录当文件写：显式落盘失败必须失败，不能悄悄退回内联图片。
+            var result = await ScreenshotTool.Screenshot(
+                processId: app.Id,
+                filePath: directory,
+                timeoutSeconds: 30,
+                cancellationToken: TestContext.Current.CancellationToken);
 
-                var line = r.Text().Split('\n').First(l => l.StartsWith("已落盘: "));
-                var file = line["已落盘: ".Length..].Trim('\r', '\n', ' ');
-                Assert.StartsWith(Path.GetFullPath(dir), file);
-                Assert.True(File.Exists(file), $"落盘文件不存在: {file}（返回文本: {r.Text()}）");
-                Assert.True(File.ReadAllBytes(file).AsSpan(0, 8).SequenceEqual(PngMagic));
-            }
-            finally { KillUiSampleApp(app); }
+            Assert.True(result.IsError != true, result.Text());
+            Assert.Contains("落盘失败", result.Text());
+            Assert.Contains("结果: Failed", result.Text());
+            Assert.Null(ImageOf(result));
         }
         finally
         {
-            AppConfig.ResetForTest();
-            try { Directory.Delete(dir, true); } catch { /* 忽略 */ }
-        }
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void NoTitleNote_ReflectsWhetherInWindowsList(bool listedInWindows)
-    {
-        // screenshot(mode=list-windows) 只列「有标题」的窗口，但**前台**窗口即使无标题也会以 (无标题) 列出——
-        // 备注须如实区分（2026-09-28 修：此前一律写「不在 screenshot(mode=list-windows) 清单里」，与前台无标题窗被列出矛盾）。
-        var note = ScreenshotTool.NoTitleNote(1576568, listedInWindows);
-        Assert.Contains("hwnd=1576568", note);
-        if (listedInWindows)
-        {
-            Assert.Contains("标为 (无标题)", note);
-            Assert.DoesNotContain("不在 screenshot(mode=list-windows) 清单里", note);
-        }
-        else
-        {
-            Assert.Contains("不在 screenshot(mode=list-windows) 清单里", note);
-            Assert.DoesNotContain("标为 (无标题)", note);
+            Kill(app);
+            try { Directory.Delete(directory, true); } catch { /* 忽略 */ }
         }
     }
 
     [Fact]
-    public void ResolveScreenshotPath_DefaultDirPattern_And_FilePathOverride()
+    public async Task AgentWindowByPid_RendersActualWindowToPngFile()
     {
-        // 默认目录+文件名模式（spec §5.1：screenshot-{ts}-{mode}[-{pid}].png，pid 仅 window）
-        var def = ScreenshotTool.ResolveScreenshotPath("", "window", 12345);
-        Assert.StartsWith(DotNetDebuggerMcp.Configuration.AppConfig.ScreenshotsDir, def);
-        Assert.Matches(@"screenshot-\d{8}-\d{9}-window-12345\.png$", def);
-        var scr = ScreenshotTool.ResolveScreenshotPath("", "screen", 0);
-        Assert.Matches(@"-screen\.png$", scr);
-        // 相对 filePath：以截图根目录（临时目录）为基准，绝不落到进程工作目录（防污染调用方项目）
-        var rel = ScreenshotTool.ResolveScreenshotPath(Path.Combine("relsub", "b.png"), "window", 1);
-        Assert.Equal(Path.Combine(AppConfig.ScreenshotsDir, "relsub", "b.png"), rel);
-        Assert.NotEqual(Path.GetFullPath(Path.Combine("relsub", "b.png")), rel);   // 证明不是按 CWD 解析
-        try { Directory.Delete(Path.Combine(AppConfig.ScreenshotsDir, "relsub"), true); } catch { /* 忽略 */ }
-
-        // filePath 分支：绝对化 + 创建父目录（目录创建副作用在此清理）
-        var customDir = Path.Combine(Path.GetTempPath(), $"screenshot-dirtest-{Guid.NewGuid():N}");
+        Assert.True(File.Exists(WpfSampleExe), "WpfBindingSample.exe 不存在，请先运行 generate-testdata.ps1");
+        using var app = Launch(WpfSampleExe);
+        var path = TempPng();
         try
         {
-            var custom = ScreenshotTool.ResolveScreenshotPath(
-                Path.Combine(customDir, "a.png"), "window", 1);
-            Assert.Equal(Path.Combine(customDir, "a.png"), custom);
-            Assert.True(Directory.Exists(customDir));
+            await WaitForAgentAsync(app.Id);
+            var result = await ScreenshotTool.Screenshot(
+                processId: app.Id,
+                filePath: path,
+                timeoutSeconds: 30,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.True(result.IsError != true, result.Text());
+            Assert.Contains("目标:   窗口 ", result.Text());
+            Assert.Contains($"pid={app.Id}", result.Text());
+            Assert.Contains("运行时 Agent", result.Text());
+            Assert.Contains("不保证外部合成完整性", result.Text());
+            Assert.Single(result.Content);                          // 落盘模式不附 image 块
+            Assert.True(File.Exists(path), result.Text());
+            Assert.True(File.ReadAllBytes(path).AsSpan(0, 8).SequenceEqual(PngMagic));
         }
-        finally { try { Directory.Delete(customDir, true); } catch { /* 忽略 */ } }
+        finally
+        {
+            Kill(app);
+            try { File.Delete(path); } catch { /* 忽略 */ }
+        }
+    }
+
+    [Fact]
+    public async Task AgentElementByName_RendersRealRedPixels()
+    {
+        Assert.True(File.Exists(WpfSampleExe), "WpfBindingSample.exe 不存在，请先运行 generate-testdata.ps1");
+        using var app = Launch(WpfSampleExe);
+        var path = TempPng();
+        try
+        {
+            await WaitForAgentAsync(app.Id);
+            var result = await ScreenshotTool.Screenshot(
+                mode: "element",
+                processId: app.Id,
+                element: "colorProbe",
+                filePath: path,
+                timeoutSeconds: 30,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.True(result.IsError != true, result.Text());
+            Assert.Contains("目标:   元素 ", result.Text());
+            Assert.Contains("运行时 Agent", result.Text());
+            Assert.True(File.Exists(path), result.Text());
+            AssertPngHasRedCenter(path);
+        }
+        finally
+        {
+            Kill(app);
+            try { File.Delete(path); } catch { /* 忽略 */ }
+        }
+    }
+
+    [Fact]
+    public async Task ElementName_WithoutFrameId_DoesLiveFindDespiteFilteredSnapshot()
+    {
+        Assert.True(File.Exists(WpfSampleExe), "WpfBindingSample.exe 不存在，请先运行 generate-testdata.ps1");
+        using var app = Launch(WpfSampleExe);
+        var path = TempPng();
+        try
+        {
+            await WaitForAgentAsync(app.Id);
+            // 先用过滤条件留下一个不完整的快照；无 frameId 的名称截图不得复用它。
+            var filtered = await UiTools.UiFind(
+                process: app.Id.ToString(),
+                text: "password",
+                limit: 50,
+                cancellationToken: TestContext.Current.CancellationToken);
+            Assert.DoesNotContain("colorProbe", filtered);
+
+            var result = await ScreenshotTool.Screenshot(
+                mode: "element",
+                processId: app.Id,
+                element: "colorProbe",
+                filePath: path,
+                timeoutSeconds: 10,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.True(result.IsError != true, result.Text());
+            Assert.Contains("目标:   元素 ", result.Text());
+            Assert.DoesNotContain("帧:     ", result.Text());        // 实时查找不使用旧快照，不输出帧
+            Assert.True(File.Exists(path), result.Text());
+            AssertPngHasRedCenter(path);
+        }
+        finally
+        {
+            Kill(app);
+            try { File.Delete(path); } catch { /* 忽略 */ }
+        }
+    }
+
+    [Fact]
+    public async Task ExplicitInstance_PidMismatch_IsRejected()
+    {
+        Assert.True(File.Exists(WpfSampleExe), "WpfBindingSample.exe 不存在，请先运行 generate-testdata.ps1");
+        using var app = Launch(WpfSampleExe);
+        try
+        {
+            var instanceId = await WaitForAgentAsync(app.Id);
+            var result = await ScreenshotTool.Screenshot(
+                processId: app.Id + 1,
+                instance: instanceId,
+                timeoutSeconds: 0,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.True(result.IsError != true, result.Text());
+            Assert.Contains("不一致", result.Text());
+            Assert.Contains("结果: NotExecuted", result.Text());
+            Assert.Null(ImageOf(result));
+        }
+        finally { Kill(app); }
+    }
+
+    // ===== 帮助 =====
+
+    private static AgentNode Node(int id, int topLevelId, string name)
+        => new(id, "Border", null, name, null, null, null,
+            true, true, false, false, null, null, null, null,
+            ParentId: null, Depth: 0, RootId: topLevelId, TopLevelId: topLevelId);
+
+    private static int FrameOf(string findText)
+    {
+        var match = Regex.Match(findText, @"frameId=(\d+)");
+        Assert.True(match.Success, $"ui_find 结果缺少 frameId：{findText}");
+        return int.Parse(match.Groups[1].Value);
+    }
+
+    private static async Task<string> WaitForAgentAsync(int pid)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(60);
+        while (DateTime.UtcNow < deadline)
+        {
+            var instance = AgentDiscovery.Enumerate().FirstOrDefault(i => i.Pid == pid);
+            if (instance is not null)
+            {
+                try
+                {
+                    // 发现文件只说明已注册；再用一次无副作用 find 确认命名管道与窗口已就绪。
+                    var find = await AgentClient.InvokeAsync<AgentFindResult>(
+                        instance, AgentProtocol.MethodFind,
+                        new AgentFindRequest(null, null, null, null, 1, 0, null),
+                        timeoutSeconds: 5, TestContext.Current.CancellationToken);
+                    if (find.WindowNodeId != 0) return instance.InstanceId;
+                }
+                catch (AgentException) { /* 管道尚未就绪，继续等 */ }
+            }
+            await Task.Delay(200, TestContext.Current.CancellationToken);
+        }
+        Assert.Fail($"pid={pid} 的运行时 Agent 在 60s 内未就绪。");
+        return "";
+    }
+
+    private static Process Launch(string exe)
+    {
+        var process = Process.Start(new ProcessStartInfo(exe)
+        {
+            WorkingDirectory = Path.GetDirectoryName(exe)!,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        })!;
+        // 子进程输出必须持续排空，否则会把应用卡在日志写入上。
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        return process;
+    }
+
+    private static void Kill(Process process)
+    {
+        // 只结束本次启动的进程树：同名夹具可能被并行测试/使用者同时运行，不能按进程名全量清理。
+        try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { /* 已退出忽略 */ }
+    }
+
+    private static void AssertPngHasRedCenter(string path)
+    {
+        using var bitmap = new System.Drawing.Bitmap(path);
+        var color = bitmap.GetPixel(bitmap.Width / 2, bitmap.Height / 2);
+        Assert.True(color.R > 180 && color.G < 120 && color.B < 120,
+            $"{Path.GetFileName(path)} 中心像素不是红色：A={color.A} R={color.R} G={color.G} B={color.B}");
     }
 }

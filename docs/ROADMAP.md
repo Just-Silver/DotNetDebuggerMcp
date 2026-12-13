@@ -1,49 +1,52 @@
-# ROADMAP（远期待办）
+<!-- 职责：维护正式开发顺序、阶段范围与验收；不写：已实现 API 合同或历史计划正文。 -->
+# 开发路线图
 
-> 记录「暂不做、以后再评估」的功能想法，防止丢失。当前迭代范围见 `CHANGELOG.md` 的 `[Unreleased]` 段；**近期待办见各项目目录 `TODO.md`**（Engine/Session/宿主各自独立）。
+**正式顺序**　Phase 02-R1 完成 → `phase-roadmap-rebaseline` → Phase 03 → Phase 04 → Phase 00.7 → Phase 08 → Phase 09 → Phase 10。
 
-## v2 候选（vision §4.3「后做」，不阻塞当前）
+Phase 02-R1 主体专项审查已通过，冻结树为 `567d269bfcb66ee06a434238126b1912c0ba3d59`。文档重整仅提交路线、规范与证据供独立审查。开放问题继续跟踪。实施前先查阅[全局开发规范](development.md)、[目标架构](architecture-target.md)和[开放问题](planning/open-questions.md)。阶段编号沿用旧规划，较早的 P1–P5 等历史里程碑见[旧规划映射](planning/roadmap-mapping.md)。
 
-> 2026-09-06 盘点：面向「agent 动态调试替代加日志」定位的**调试体验升级已立项为近期待办**（P1-P9：stdout 转发/异常现场/行断点/停点上下文/命中计数+trace/表达式读值子集/条件断点/进程发现/launch 早期断点）——**P1-P9 已全部完成**；原候选中的 PDB 行断点、表达式求值安全子集、launch 原生路径早期断点、异常类型过滤均已随之落地。此处仅留仍属远期评估的项：
+Phase 00.5 已交付 Startup Hook 自动接入实现，正式包分发证据归 Phase 09。Phase 00.6 已交付公开 API 研究和命中测试、Avalonia 滚轮派发等安全子集，完整用户交互语义由 Phase 00.7 继续研究。现行实现和限制见[当前架构](architecture-current.md)。
 
-- **EventPipe / ClrMD 旁路**（轻量运行期观察，不走 ICorDebug 全 attach）
-- **多调试会话并行**（当前 v1 单活动会话；Engine 测试实测并行 attach 多目标相互干扰，需先解决会话隔离）
+## Phase 03 · UI 深度诊断
 
-## v2 候选（agent 反馈 R5 转来，2026-09-07 决策）
+完善 WPF 与 Avalonia 实际运行中的布局、样式、模板、资源、主题和属性来源诊断。区分当前有效值、能举证的来源和不可观测的细节。结合现有 Binding 与属性诊断，验证不同框架版本公开 API 的观测边界。优先查 Snoop、WPF、Avalonia、Spyglass 的实现与测试，辅以 Chrome DevTools MCP、Playwright MCP 的数据表达。验收使用真实运行状态，覆盖默认值、覆盖层次、模板和主题变化等可证实案例。自动布局故障分析引擎与运行时 UI 编辑器不在范围内。
 
-> 原近期待办 R5（async 状态机单步，spec `docs/planning/specs/2026-09-07-r5-async-step.md` 保留作调研记录）经评审**跳过**：agent 主导下状态机不可读非问题（agent 消化 token/MoveNext，工作流为断点直达 + trace/条件断点，非逐步走查）。以下为评估后仍值得远期观察的碎片，触发条件出现再立项：
+## Phase 04 · 运行时诊断
 
-- **async 单步语义（跨挂起点 continuation 追踪）**——若未来 agent 工作流演进到依赖 step 语义（而非断点直达），需 dnSpy DbgEngineStepperImpl 级实现（隐藏临时断点 + 对象 id 关联 Task + 反编译 async debug info 三方底座，1-2 周+）。触发：收到 agent「step 落点不可预测致流程失败」类反馈。
-- **.NET 11 runtime-async（Async V2）观察**——dotnet/runtime#109632：V2 async 方法不再生成 `<Method>d__N.MoveNext` 状态机（栈天然干净），配套 ICorDebug 公开 API（`ICorDebugProcess12::GetAsyncStack`，PR #123101）+ JIT async 调试信息（PR #120303）已合入 main。**局限**：需目标代码 net11+`runtime-async=on` 重编译才生效；对 V1 状态机（存量代码）无任何运行时级可读性改进，V1 帧过滤永远是调试器侧自己的活。观察点：V2 正式发布后 BCL/生态普及度、`debug_stack` 帧特征变化（若 V2 普及，我们的 V1 帧名识别不误伤真方法帧即可）。
+完善日志、异常、事件观察及等待，优先复用 CLR Debugger、进程内 Agent 与公开框架诊断通道，保持目标应用自身日志配置和存储行为。保留 `debug_wait`。完善 `ui_wait` 的控件出现与消失、精确目标定位、通用属性与属性变化等待，明确截止时间、取消、超时和最后可观察结果。截断、部分枚举、临时不可读和确定消失需有独立口径。业务 Getter 不作默认高频探针。
 
-> **已落地移出**：`debug_stack` 帧名真名化（低优先级顺手项）**已完成**——`TryGetTypeName`/`TryGetMethodName` 已接 TypeNameResolver/SymbolNameResolver 返回真名（`StateReadTests` 断言 `DebugTarget.Program.Work`）。
+研究 Spyglass 的 Agent 内异步条件等待，先核对当前 IPC 同连接排队、取消、并发和长请求行为，实测等待对后续查询的影响。根据验证选择 Agent 内外实现、事件订阅或受控查询。UI Idle、通用 Assert 和自动业务验证工作流取消。专项复现 Phase 02-R1 属性观察取消与释放竞态，确认重复订阅、释放与泄漏情况，保留首跑和稳定性证据。Phase 08 对统一生命周期设施复验。[开放问题](planning/open-questions.md)
 
-## v2 候选（reverse-skill 启发，2026-09-07）
+## Phase 00.7 · 可靠 UI 交互专项研究
 
-> 来源：对照 [zhaoxuya520/reverse-skill](https://github.com/zhaoxuya520/reverse-skill)（34.9k★，MIT，安全逆向技能路由器）的 `skills/dotnet-reverse/` 模块与 README_AI agent 引导架构，在「**agent 主导编程、人类配合**」前提下提炼的候选能力项。全为远期评估、**做不做待后续拍板**；若要提升为近期，须按项目规矩先立方案/spec。原「IL 视图输出」候选经真实 CoreMes WPF 动态调试实证**立论错误已撤销**（改为反向的 async 状态机语义还原候选，见下）；语料回归/握手流程近期价值不低，列此仅为遵循「全部先进 ROADMAP、再判断」的决策。
+让 AI 可靠执行完整的真实用户交互语义。以实际触发的控件/应用行为为验收结果，研究标准、自定义、派生和组合控件的公开交互入口。WPF 与 Avalonia 可以选用不同机制，具体虚拟鼠标或键盘实现由公开能力和实测决定。区分 Command 调用、路由事件派发和具有用户输入等价语义的操作。对做不到等价语义的场景报告实际边界。
 
-- **async 状态机内部无源码可看（实证，替代原「IL 视图输出」候选）**——reverse-skill「IL 优先于 C#」的静态逆向教训**不适用于我们的动态调试场景**，此前「补 IL 视图」候选立论错误、已撤销。真实实证（CoreMes WPF，断主界面手自动切换 `MainViewModel.SwitchAutoState` async 方法）：断点命中方法入口时反编译上下文**能**映射回源码（MainViewModel:345）；但 **step into 后落进编译器生成的 `<SwitchAutoState>d__44.MoveNext`（token 0x060006fb），停点上下文报「未找到类型 MainViewModel+\<SwitchAutoState\>d__44」（状态机类型被 CompilerGeneratedFilter 过滤、无 C# 可渲染）**，栈帧呈现 外壳方法(0x06000117)→状态机 MoveNext(0x060006fb)，局部变量只有 `<>1__state`/`<>t__builder`/`<>4__this`/`<>u__1` 编译器字段、无业务变量名——agent 在 async 内部面对纯 IL 状态机世界（无源码/无方法名/无业务变量），与 R5「agent 主导下状态机不可读非问题」的判断一致且 R5 已接受。若未来要改善，方向不是「补 IL 视图」（IL/状态机本来就在那），而是**反向**：在停点上下文/帧名给 async 状态机**还原回原 async 方法语义**（dnSpy 式 async debug info：状态机 token→原方法名+await 位置映射，Decompiler 大工程，1-2 周+）；低配版可先做停点标注「当前在 async 状态机内部帧 \<Foo\>d__N.MoveNext（编译器生成），对应 async 方法 Foo」（debug_stack 帧名真名化已完成，见 R5 节注）。触发：收到 agent「step into async 后看不懂停在哪/无从下手」类反馈。
-- **web 引导措辞易诱导 agent 以为需人类参与（实证文案问题）**——**已作废（2026-10-23）**：`web_open` 工具已随 Web 整体移除（见 `decisions.md` D28），本条不再适用。
+研究 Spyglass、WPF、Avalonia 和 Playwright 的输入实现与测试，无系统输入抢占。对 WPF 和 Avalonia 重新验证前台窗口与鼠标位置均不受干扰，适当桌面环境下重跑两个 `FullLoop_NoForegroundOrCursorChange`。两项均须留下实际执行且断言通过的证据，供最终发布审查。[开放问题](planning/open-questions.md)
 
-> **已落地移出**：① 「agent 意图 → 引导文案/行为」语料级回归护栏 **已完成**——V4 `AgentCopyGuardTests`（反射各 `debug_*`/`ui_*` 工具 `[Description]`，断言关键引导片段，改文案须同步契约否则即红）；② 调试-修复-重验证闭环 **已完成**——V1 `debug_verify`（场景 JSON：`target` 启动快照 + 可选 build 重编译 + 断点/断言序列，执行到 PASS/FAIL、fail-fast）——**该能力已于 D33 整块移除**。
+## Phase 05 · 暂缓
 
-- **握手 ServerInstructions 增加「动态调试操作序列 + 结束自检」**——reverse-skill 每个 skill 是可执行操作规范（触发场景 → 六阶段 → 自检清单）；我们现 `HandshakeFeatureIntro` 是**能力描述**而非操作流程。agent 主导下可补一小段推荐序列（launch 后先设断点再 `debug_continue`；停点后 `debug_state` 确认 Stopped → `debug_stack`/`debug_variables`；`debug_step` 后需 `debug_wait`；结束前 `debug_breakpoint_list` 核对绑定状态），并可加「任务自检」（是否确认 Stopped、是否核对了绑定状态）。约束：`HandshakeFeatureIntro` 明言「保持简短、常驻 agent 上下文、不逐条列工具」——只写关键顺序与易错点，控制篇幅。
-- **经验自进化 field-journal**（中-大，远期）——reverse-skill Auto-Evolution：agent 在任务中发现「新场景/工具坑/失败原因」时**自动写回经验库**，下次先查经验再动手。我们坑与教训散落各 TODO/AGENTS/踩坑实录，**无执行期可查询 + 自动沉淀通道**。契合「agent 主导+人类配合」分工（agent 执行沉淀、人类审阅），但工程量大。触发：多 agent 会话跨任务复用同一调试能力库后出现重复踩坑。
+性能与网络诊断排除在本次发布范围之外。远期范围及恢复条件见 [Phase 05 远期规划](planning/deferred-performance-network.md)。
 
-> **已评估不列入**：脱壳/patch/de4dot 生态与运行时 dump（定位不符——面向正常 .NET 程序调试非恶意样本，且破坏「引擎内置零外部依赖」卖点）；44 条路由规则 + 多 skill frontmatter 架构（单 MCP server 单入口，过度设计）；agent 自动装工具/自举（无此需求）。动态调试优先于死磕静态的方向与 reverse-skill 一致，P1-P9 已覆盖并更强（agent 可编程工具面 vs 其 dnSpy GUI 手点）。
+## Phase 06 · 并入 Phase 08
 
-## 近期评估转远期（2026-09-08 / 2026-09-10 决策）
+原 Snapshot 需求收敛为 RuntimeHistory，随 Phase 08 公共基础设施实现。Diff 暂缓，按实际调试需求和上下文消耗重新评估，范围不含通用 Diff 引擎。取消通用 Assert、Checkpoint、Restore、批量操作引擎和通用批量读取工具。现有领域查询是否支持多目标读取由 Phase 08 的真实任务验证决定。
 
-> 由宿主/Engine/Session TODO 评估后转来的项（原「agent 自动化调试闭环缺口清单」）。spec 草案保留在 `docs/planning/specs/`（查证结论仍有效），触发条件出现再立项。
+## Phase 07 · 取消独立阶段
 
-- **V2 崩溃自动 dump 保留现场**（原宿主 TODO V2，spec `2026-09-08-v2-crash-dump.md`）——**转远期理由（2026-09-08 用户决策）**：自动抓 dump 对 agent 代价大——路径 C 需注入 `DOTNET_DbgEnableMiniDump` 环境变量（改变目标运行环境，调试行为可疑）；路径 A（被 ICorDebug 冻结的进程是否响应诊断口 WriteDump）spike 不确定；收益边际低（V3 时间线 + 退出码/崩溃判定已覆盖大部分复盘）。**保留的价值点**：① 退出码 + 崩溃判定小增量（ExitProcess 现无退出码，补到 Reason，成本极小——可随 V3 顺手做，仍算近期但独立小项）；② 完整 dump 若未来要做：.NET 崩溃默认不生成 dump；WER LocalDumps 对 .NET 无效（微软文档明言）；正解 = 会话内异常停点抓 + `DOTNET_DbgEnableMiniDump=1` 注入。**触发条件**：收到 agent「进程崩溃后不知道死前状态」类反馈且 V3 时间线不足以回答。
-- **W2 SetIP / 强制返回（同方法内跳执行）**（原宿主 TODO W2，spec `2026-09-08-w2-set-ip.md`）——**转远期理由（2026-09-08）**：风险/收益比低——agent 场景断点直达 + W1 现场改值已可替代大部分「跳过执行」需求。**已查证**：ClrDebug `SetIP`/`CanSetIP` 均封装（`CorDebugILFrame.cs:115/368`），但 CanSetIP 注释明言「非 S_OK 仍可调但无安全保证」；**无方法强制返回 API**；async 状态机帧行为未验证。**若做**只走「同方法内向前跳 + CanSetIP 预检 S_OK 才允许」安全子集。**触发条件**：收到 agent「需要跳过中间执行/强制返回」类反馈且 W1 改值无法替代。
-- **W3 数据断点（值变化即停）**（原宿主 TODO W3，spec `2026-09-08-w3-data-breakpoint.md`，计划 `plans/2026-09-09-w3-data-breakpoint.md`）——**转远期理由（2026-09-10 spike 实测）**：ICorDebug 通道两路均不可行——① A `CorDebugValue.CreateBreakpoint()`：真实 attach 停点对活局部/活字段值对象调用恒抛 `E_NOTIMPL`（.NET 运行时源码 `src/coreclr/debug/di/divalue.cpp` `CordbValue::CreateBreakpoint => return E_NOTIMPL`，所有 ICorDebugValue 派生共用，非值对象存活问题）；② B `OnDataBreakpoint`：ClrDebug 全 `ICorDebugProcess*`（1-11）无任何数据断点创建方法（`CreateDataBreakpoint` 仅在 DbgEng/WinDbg 服务接口），回调只带 Process/Thread/Context 且 attach+运行全程零触发——VS .NET Core 3.0+「值变化断点」是 VS 自有机制（内部读地址 + 线程硬件寄存器 DR0-DR3 + 运行时通知）实现，非公开 ICorDebug 创建口。**现用替代**：已知写入点条件断点比较（`debug_breakpoint_set condition` 如 `h.Counter != 期望`）或 trace/单步定位写入方（根 README debug_breakpoint_set 行已注明）。**触发条件**：未来 .NET 若在 ICorDebug/诊断口暴露数据断点创建 API（或 agent 反馈「条件断点无法定位未知写入方」且代价可接受时再评估硬件寄存器方案）。spec §2 结论、README 指引、宿主 TODO W3=已评估转 ROADMAP（2026-09-10，零 Engine 代码）。
-- **`frameIndex` 调用栈帧选择（读非栈顶帧变量/表达式）**（2026-09-10 CoreMes 实证盘点缺口，宿主 TODO 转来）——**转远期理由（2026-09-10）**：价值中等偏低——对 agent 驱动调试是**便利性增强而非能力跃迁**。agent 可自由 `debug_step out` / 在上层方法设断点 / 从顶帧按字段链 `debug_evaluate`（顶帧常持有调用者对象引用）覆盖绝大多数「看调用者」需求；真实空白仅剩「关心的是调用者的**局部变量**且顶帧不可达」。当前 `debug_variables`/`debug_evaluate`/`debug_object` 只读栈顶帧（Engine `thread.ActiveFrame`）。**技术要点/边界**：Engine `ResolvePathValue`/`GetVariablesForThread` 均取栈顶帧，需改 `CreateStackWalk` 走到第 N 个 IL 帧后取 `CorDebugILFrame.LocalVariables/Arguments`；**非活动帧局部变量在优化/寄存器分配（enregistered）下可能读不到**——须先做纯 Engine spike 验证可读性/稳定性，再决定是否值得加参数（避免做出「时灵时不灵」的参数降低工具可信度）。**成本**：跨 Engine（按帧取变量）+ Session 透传 + 宿主三工具加 `frameIndex` 参数。**触发条件**：出现「连续 step out 才能看上层、且 step 有副作用/时序敏感」的实际场景（可量化收益 = 省掉数次 step）。**建议第一步**：纯 Engine spike。
+布局与值来源归 Phase 03，日志与异常事件及等待归 Phase 04，输入与操作证据归 Phase 00.7，客观数据查询、过滤、索引、身份关联和历史归 Phase 08 各职责；性能、网络随 Phase 05 暂缓。综合诊断与自动根因分析取消。依据可获得的旧文档逐项核销，并标明只有概括级证据的条目。[旧规划映射](planning/roadmap-mapping.md)
 
-## WebUI 后续（P4 收尾后的体验项，**已作废**）
+## Phase 08 · 公共架构与 MCP 使用体验
 
-> **2026-10-23 Web 已整体移除**（见 `decisions.md` D28）：本节连同 `watch 表达式输入` 一起作废，不再评估。P4-2 全部待办（断点红点、刷新保持、树/编辑器双向联动、agent 时间线、零轮询化、`web_open` 幂等工具 + 默认去 `--web`）历史上于 2026-09-06 完成，作为记录保留。
+实施[目标架构](architecture-target.md)中的 Caching、Pagination、Formatting、RuntimeHistory、Results，以及执行生命周期与 MCP 暴露层重整。完全移除服务端能力族裁剪。依据研究核定截图的能力归类、结果表达、数据披露、握手分工和服务端是否需要渐进式披露。覆盖工具描述与默认值合同，复验 Phase 04 属性观察的取消和资源释放。
 
-## 其它远期
-- 全功能表达式求值 / 动态 EnC 排除项 / Mono 目标
+协议及软件研究以实际源码、协议交互和模型请求为证据，参考 Chrome DevTools MCP、Playwright MCP、GitHub MCP Server、Microsoft MCP、Context7、OpenCode、MCP C# SDK、CodeGraph。验收用真实 AI 开发调试任务做前后对照，覆盖 Binding、ViewModel、布局、Command、异常、静态分析、交互等待、多次重启、上下文压缩。记录握手、工具定义、结果各自的 Token，任务完成情况、调用次数、错误理解和执行性能。验收不设固定工具数量或固定 Token 削减比例，不建设独立评估平台或生产遥测。[参考源码](planning/reference-sources.md)
+
+## Phase 09 · 发布与分发验证
+
+复用现有发布渠道及基础设施，分发统一 MCP 包和三个 Agent NuGet 包 `SharpSight.Agent.Core`、`SharpSight.Agent.Wpf`、`SharpSight.Agent.Avalonia`。三个 Agent 包统一版本（当前工程版本 `0.2.0`，见[当前架构](architecture-current.md)），首发沿用该版本；MCP 产品独立版本。Startup Hook 随 MCP 包分发，和显式 NuGet 接入共享同一 Agent 实现。IPC 独立版本，只接受相同协议。保留现有版本检查及更新提示，不建设自动更新、独立安装器或新增 npm、Docker 等分发渠道。
+
+对实际打包产物进行隔离安装与消费，验证宿主包、Startup Hook 与原生依赖的内容、版本及字节证据，以及 NuGet 消费、许可证和真实安装行为。计划矩阵 WPF .NET 8/10，Avalonia 11.3.0、12.0.0、12.2.1，实施时重新核对实际支持范围与测试版本。项目引用或开发目录 DLL 仅用于开发验证。Phase 09 交付包与证据供 Phase 10 审查，公开发布须经 Phase 10 并另获用户明确授权。
+
+## Phase 10 · 最终独立审查
+
+独立审查全量架构、源码、安全、副作用、AI 使用体验、发布产物和文档。P0、P1 清零。P2 按真实影响决定是否阻塞发布并记录依据，禁止通过降级绕过门槛。核对 Phase 00.7 双框架零干扰、Phase 08 真实 AI 任务及 Phase 09 安装证据。阶段范围仅限审查与关闭问题。公开发布须获得用户明确授权。

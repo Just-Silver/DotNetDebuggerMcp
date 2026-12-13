@@ -32,10 +32,9 @@ public static class DecompileCases
         new ToolCallCase("decompile", "非法 timeoutSeconds（应返回校验提示）",
             new Dictionary<string, object?> { ["assembly"] = dll, ["typeName"] = TestDataHelper.TypeName, ["timeoutSeconds"] = 0 },
             ExpectedContains: "timeoutSeconds 必须为正整数", MustNotContain: "at System", ExpectSuccess: false),
-        // 缺参：先缺 assembly，返回「请指定 assembly」校验提示
-        new ToolCallCase("decompile", "缺参（应返回校验提示）",
+        new ToolCallCase("decompile", "缺少必要参数返回 MCP 工具错误",
             new Dictionary<string, object?>(),
-            ExpectedContains: "请指定 assembly", MustNotContain: "at System", ExpectSuccess: false),
+            MustNotContain: "at System", ExpectSuccess: false),
     };
 
     /// <summary>

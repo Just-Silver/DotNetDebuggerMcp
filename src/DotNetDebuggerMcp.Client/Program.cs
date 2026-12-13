@@ -5,7 +5,7 @@ var serverProject = Path.Combine(root, "src", "DotNetDebuggerMcp", "DotNetDebugg
 var dll = TestDataHelper.Dll;
 var outDir = Path.Combine(root, "tests", ".dotnetdebugger-client-out");
 
-var runner = await ClientRunner.ConnectAsync(serverProject);
+await using var runner = await ClientRunner.ConnectAsync(serverProject);
 // decompile_to_dir 产物断言的失败单独统计（不属于工具调用断言）
 var artifactFailures = 0;
 
@@ -32,6 +32,7 @@ try
     await runner.RunAsync(SearchStringCases.All(dll));
     await runner.RunAsync(FieldAccessCases.All(dll));
     await runner.RunAsync(DecompileToDirCases.All(dll, outDir));
+    await runner.RunAsync(VisualDiagnosticCases.RejectedRequests());
 
     // 产物断言：decompile_to_dir（含 project 模式）场景执行后、清理前校验 outDir 下确实写入了 .cs 文件
     var csCount = Directory.Exists(outDir)
@@ -69,7 +70,6 @@ else
 }
 
 // 独占打开探测：任何未释放的句柄（含 FileShare.Read 共享读）都会让本次读写打开抛 IOException。
-// 探测在 Client 进程执行，命中即说明 server 进程仍持有该文件句柄。
 static int LockProbe(params string[] paths)
 {
     var failures = 0;
@@ -82,7 +82,7 @@ static int LockProbe(params string[] paths)
         }
         catch (IOException ex)
         {
-            Console.WriteLine($"{Environment.NewLine}[FAIL] 文件句柄释放：{Path.GetFileName(path)} 仍被 server 进程占用（{ex.Message}）");
+            Console.WriteLine($"{Environment.NewLine}[FAIL] 文件句柄释放：{Path.GetFileName(path)} 无法独占打开（{ex.Message}）");
             failures++;
         }
     }

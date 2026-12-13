@@ -13,6 +13,8 @@ public enum DebugEventKind
     ThreadsChanged,
     EngineLog,
     BreakpointsChanged,
+    /// <summary>异常观察记录（Phase 04 显式捕获：不停进程，按真实回调阶段带证据入有界历史）。</summary>
+    ExceptionObserved,
 }
 
 /// <summary>
@@ -40,17 +42,40 @@ public enum DebugSessionState
 /// <summary>会话状态变更事件载荷。</summary>
 public sealed record SessionStateChangedPayload(DebugSessionState State, string? Reason);
 
-/// <summary>断点命中事件载荷（含栈顶帧位置）。</summary>
-public sealed record BreakpointHitPayload(int BreakpointId, int ThreadId, FrameLocation? TopFrame);
+/// <summary>断点命中事件载荷（含栈顶帧位置与引擎停点序号）。</summary>
+public sealed record BreakpointHitPayload(int BreakpointId, int ThreadId, FrameLocation? TopFrame, long StopSerial = 0);
 
-/// <summary>单步完成事件载荷。</summary>
-public sealed record StepCompletedPayload(int ThreadId, FrameLocation? TopFrame, string Reason);
+/// <summary>单步完成事件载荷（含引擎停点序号）。</summary>
+public sealed record StepCompletedPayload(int ThreadId, FrameLocation? TopFrame, string Reason, long StopSerial = 0);
 
-/// <summary>first-chance 异常命中事件载荷。</summary>
-public sealed record ExceptionHitPayload(int ThreadId, string ExceptionType, string? Message, FrameLocation? TopFrame);
+/// <summary>
+/// 异常回调阶段（ICorDebug Exception2 的 <c>CorDebugExceptionCallbackType</c> 真实区分）：
+/// 停点决策严格限定 FirstChance（其余是同一异常传播的后续阶段，重复停/重复计数只干扰），
+/// 观察捕获按阶段如实记录。
+/// </summary>
+public enum ExceptionPhase
+{
+    FirstChance,
+    UserFirstChance,
+    CatchHandlerFound,
+    Unhandled,
+    Unknown,
+}
+
+/// <summary>first-chance 异常命中事件载荷（含引擎停点序号）。</summary>
+public sealed record ExceptionHitPayload(int ThreadId, string ExceptionType, string? Message, FrameLocation? TopFrame,
+    ExceptionPhase Phase = ExceptionPhase.FirstChance, string? EvidenceError = null, long StopSerial = 0);
 
 /// <summary>异常被过滤器跳过事件载荷（不停进程；Session 计数后供 debug_wait 给不命中反馈）。</summary>
-public sealed record ExceptionSkippedPayload(int ThreadId, string ExceptionType, string? Message);
+public sealed record ExceptionSkippedPayload(int ThreadId, string ExceptionType, string? Message,
+    ExceptionPhase Phase = ExceptionPhase.FirstChance, string? EvidenceError = null);
+
+/// <summary>
+/// 异常观察记录载荷（Phase 04 显式捕获：不停进程；Session 折叠进有界历史供 debug_exceptions 查询）。
+/// 证据读取失败时 EvidenceError 非空且如实带原因——不吞错、不伪称 empty。
+/// </summary>
+public sealed record ExceptionObservedPayload(int ThreadId, string ExceptionType, string? Message,
+    FrameLocation? TopFrame, ExceptionPhase Phase, string? EvidenceError = null);
 
 /// <summary>trace 断点单行变量摘要（P5：快照不展开 children，token 可控；Name 空时用 slotN）。</summary>
 public sealed record TraceVariable(string Scope, string? Name, int Slot, string Display);
