@@ -51,7 +51,7 @@ Models/    DebugEvent / DebugSessionState / DebugStackFrame / DebugThreadInfo /
 - **attach 窗口竞速（CI 实录，本地快机器踩不到）**：attach 完成与入口模块加载完成赛跑——`SyncLoadedModules` 快照若跑在加载完成之前，该模块既不在登记表也**不会再发 LoadModule 回调**（已加载完的模块无事件），登记表永久缺模块：pending 断点永不绑定、行断点解析报「已扫描：System.Private.CoreLib.dll」。自愈：`ContinueAsync` 在放行前检查未绑定断点，有则重扫（进程仍冻结=完备快照，能赶上 Main 入口类断点）并发布 BreakpointsChanged。
 - **断开时目标已退出不算失败**：毫秒级目标在 `Continue` 后立刻退出、而 `ExitProcess` 回调尚未派发时，`Stop`/`Detach` 会返回「进程已终止/未同步」类 HRESULT。必须用 ICorDebug 确证或目标进程存活证据区分「已退出、无可断开对象」与真失败；真失败如实抛出、不吞。回归 `DisconnectExitRaceTests`。
 - **写值与取消的失败边界**：写前校验/类型/转换失败（未写入）、写已执行但回读失败（已写入）、排队未开始被取消（未执行）、采集停点之后已离开该停点（未执行，`DebugPathWriteNotExecutedException`）必须是可区分的失败，宿主据此决定是否重试。类型与分层见 `docs/architecture-current.md`「调试执行与生命周期」。
-- **停态 detach 守卫（勿回退成裸 detach 或紧接 Stop）**：`CordbProcess::Detach` 要求 synchronized，但**停态裸 detach** 与**停态恢复后紧接 Stop/Detach** 都会 fail-fast 打死目标（后者本轮实测稳定复现）。正确做法是 detach 命令只判定「是否仍停在引擎已发布的停点」（`_atPublishedStop`）：是则拒绝并交由完整断开序（清过滤/断点 → Continue → Stop → Detach）重试；「`TryIsRunning` 报未运行」不等于停点（Continue 后的未同步窗口同样报未运行，误判会让快速 attach/detach 间歇失败）。
+- 改断开或原生资源收尾时保留停态保护。按[当前架构](../../docs/architecture-current.md)核对引用所有权和泵退出证据，分别验证断点、异常、运行、目标退出、重复附加及宿主退出。禁止仅凭释放调用返回判定原生资源已释放。
 - **写值必须绑定停点身份（勿退化为仅宿主检查）**：引擎停点序号随进出停点递增并随停点事件下发给会话快照；`SetPathValueAsync` 的可选 `expectedStopSerial` 在泵内比对，不一致即拒绝。宿主 `debug_set` 必须传采集时读到的序号——宿主侧「仍在停点」只是投递前快照，拦不住「写命令排在 continue 之后执行、落到新停点同名变量」。
 - **条件断点**：条件先于命中计数求值——条件为假或求值失败时放行且不计命中，只有求值失败才发失败事件供 Session 计数反馈（真性 false 每轮都发会成噪声，故不发；否则「条件写错永不命中」会静默空等）。求值器由 Session 经依赖倒置注入，缺省不支持条件；求值发生在命令泵线程内、进程停住态，实现方只能是纯计算 + 路径直读，不得再入命令泵/会话。
 - **异常停点只判定 first-chance**：过滤器为 null 时不暂停异常（v1 默认）；非 null 时命中才停，命中按类型全名相等或「.过滤名」后缀匹配（忽略大小写），不命中放行并发布 `ExceptionSkipped` 供 `debug_wait` 反馈。观察捕获与停点判定互相独立。
