@@ -8,9 +8,9 @@ internal static class DebugCliRunner
     public static async Task<int> RunAsync(string commandLine, int methodToken, int ilOffset,
         string? workingDirectory, int timeoutSeconds, CancellationToken ct)
     {
-        await using var manager = new DebugSessionManager();
         try
         {
+            await using var manager = new DebugSessionManager();
             var directory = workingDirectory ?? "";
             var plan = DebugSessionManager.CreateLaunchPlan(commandLine, directory);
             var module = TargetModuleName(plan);
@@ -34,14 +34,14 @@ internal static class DebugCliRunner
             await WriteFrameAsync(active, stop.ThreadId, ct);
             await active.Session.RemoveBreakpointAsync(breakpoint.Id, ct);
             await ContinueToExitAsync(active, timeout, ct);
-            Console.WriteLine("完成");
-            return 0;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Console.Error.WriteLine($"调试失败: {ex.Message}");
             return 1;
         }
+        Console.WriteLine("完成");
+        return 0;
     }
 
     private static string TargetModuleName(LaunchTargetPlan plan)
