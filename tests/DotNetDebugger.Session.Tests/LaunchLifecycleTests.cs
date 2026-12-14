@@ -213,6 +213,21 @@ public sealed class LaunchLifecycleTests
         await manager.CloseAsync(TestContext.Current.CancellationToken);
     }
 
+    [Fact]
+    public async Task 会话变更观察者抛错时已建立的调试仍可使用且其他观察者收到通知()
+    {
+        await using var manager = new DebugSessionManager();
+        ActiveDebugSession? observed = null;
+        manager.ActiveSessionChanged += _ => throw new InvalidOperationException("observer failed");
+        manager.ActiveSessionChanged += session => observed = session;
+        var active = await manager.LaunchAndAttachAsync(TestTarget.DebugTargetExe, ct: TestContext.Current.CancellationToken);
+        Assert.Same(active, observed);
+        Assert.NotEmpty(await active.Session.GetModulesAsync(TestContext.Current.CancellationToken));
+        await manager.CloseAsync(TestContext.Current.CancellationToken);
+        Assert.Null(observed);
+        Assert.Null(manager.Active);
+    }
+
     /// <summary>顺序替换：第二次 launch 激活后成为唯一活动会话且可继续执行，第一次会话被后台断开释放（不影响新会话）。</summary>
     [Fact]
     public async Task LaunchAndAttach_SecondLaunchReplacesFirst_NewSessionStaysActive()

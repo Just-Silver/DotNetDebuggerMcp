@@ -148,8 +148,18 @@ public sealed class DebugSessionManager : IAsyncDisposable
     public AgentActionLog Actions { get; } = new();
 
     /// <summary>活动会话变更事件（新会话激活/关闭/替换后触发，参数为最新活动会话或 null）。
-    /// 订阅方自行切线程。</summary>
+    /// 订阅方自行切线程。通知失败记录到动作日志，不改变已完成的会话切换。</summary>
     public event Action<ActiveDebugSession?>? ActiveSessionChanged;
+
+    private void NotifyActiveSessionChanged(ActiveDebugSession? active)
+    {
+        // 此时所有权已经交换，观察者异常不得触发启动失败清理或阻断其他观察者。
+        foreach (var observer in Delegate.EnumerateInvocationList(ActiveSessionChanged))
+        {
+            try { observer(active); }
+            catch (Exception error) { Actions.Log(nameof(ActiveSessionChanged), "", error.GetType().Name); }
+        }
+    }
 
     /// <summary>启动新进程并附加（async 返回，不等停点；超时秒由调用方传）。</summary>
     public async Task<ActiveDebugSession> LaunchAsync(string commandLine, int timeoutSeconds, CancellationToken ct = default)
@@ -521,7 +531,7 @@ public sealed class DebugSessionManager : IAsyncDisposable
         {
             _lifecycle.Release();
         }
-        ActiveSessionChanged?.Invoke(null);
+        NotifyActiveSessionChanged(null);
     }
 
     /// <summary>
@@ -546,7 +556,7 @@ public sealed class DebugSessionManager : IAsyncDisposable
         {
             _lifecycle.Release();
         }
-        ActiveSessionChanged?.Invoke(null);
+        NotifyActiveSessionChanged(null);
         return true;
     }
 
@@ -604,7 +614,7 @@ public sealed class DebugSessionManager : IAsyncDisposable
         finally
         {
             _lifecycle.Release();
-            if (cleared) ActiveSessionChanged?.Invoke(null);
+            if (cleared) NotifyActiveSessionChanged(null);
         }
     }
 
@@ -664,7 +674,7 @@ public sealed class DebugSessionManager : IAsyncDisposable
 
         // 替换旧活动会话：后台断开+释放，不阻塞新会话建立。
         if (old is not null) _ = DisposeSupersededAsync(old);
-        ActiveSessionChanged?.Invoke(active);
+        NotifyActiveSessionChanged(active);
         return active;
     }
 
