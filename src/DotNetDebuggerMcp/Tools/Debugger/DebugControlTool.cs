@@ -54,7 +54,7 @@ public static class DebugControlTool
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>停点现场、退出提示或超时提示（可附上下文/目标输出）。</returns>
     [McpServerTool]
-    [Description("查看或等待停点。waitSeconds=0（默认）立即返回当前会话状态（pid/状态/最近停点/退出码）。waitSeconds>0 等待同一会话的断点、异常、单步、进程退出或会话关闭。超时返回状态，取消结束等待，会话替换时请重新查询。默认附停点上下文（contextLines 可调，0 关闭）与目标最近控制台输出（outputLines 可调，0 关闭，可用 contains 筛选）。")]
+    [Description("查看或等待停点。waitSeconds=0（默认）立即返回当前会话状态（pid/状态/最近停点/退出码）。waitSeconds>0 等待同一会话的断点、异常、单步、进程退出或会话关闭。继续执行后不会把已离开的停点当成新命中。超时返回状态，取消结束等待，会话替换时请重新查询。默认附停点上下文（contextLines 可调，0 关闭）与目标最近控制台输出（outputLines 可调，0 关闭，可用 contains 筛选）。")]
     public static async Task<string> DebugWait(
         [Description("最长等待秒数：0=不等待、立即返回当前状态（默认）；1-300=等待停点。")] int waitSeconds = 0,
         [Description("随返回附目标进程最近控制台输出的行数，默认 20，0=不附（仅 debug_launch 会话有输出）。")] int outputLines = 20,

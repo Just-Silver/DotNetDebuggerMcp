@@ -16,6 +16,7 @@ public sealed class SessionEventBuffer : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly CancellationToken _lifetimeToken;
     private Task? _consumer;
+    private DebugSession? _session;
     private int _disposed;
     private int _skippedExceptionCount;
     private string? _lastSkippedExceptionType;
@@ -119,6 +120,7 @@ public sealed class SessionEventBuffer : IAsyncDisposable
     /// <summary>后台消费事件流（生产路径；fire-and-forget，语义同现状）。</summary>
     public void Start(DebugSession session)
     {
+        _session = session;
         _consumer = Task.Run(async () =>
         {
             try
@@ -141,16 +143,20 @@ public sealed class SessionEventBuffer : IAsyncDisposable
 
     /// <summary>
     /// 等待进程到达停点（Stopped）、退出（Exited）或会话断开（Detached——终态，防断开后干等到超时）。
-    /// 已处终态立即返回当前停点快照；否则订阅 SnapshotChanged。超时或事件缓冲关闭返回 null。
+    /// 只返回与引擎序号相同的当前停点。退出、断开、超时或事件缓冲关闭返回 null。
     /// 取消显式传播 <see cref="OperationCanceledException"/>，与超时 null 区分——debug_wait 据此不把客户端取消误报成「等待未停」。
     /// </summary>
     public async Task<StopContext?> WaitForStopAsync(TimeSpan timeout, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnSnapshot(DebugSessionState state, StopContext? _)
+        // Continue 已在泵上生效时，消费端可能还没读到 Running，旧停点不能满足本次等待。
+        bool Ready(DebugSessionState state, StopContext? stop) =>
+            state is DebugSessionState.Exited or DebugSessionState.Detached ||
+            (state == DebugSessionState.Stopped && (_session is null || stop?.StopSerial == _session.StopSerial));
+        void OnSnapshot(DebugSessionState state, StopContext? stop)
         {
-            if (state is DebugSessionState.Stopped or DebugSessionState.Exited or DebugSessionState.Detached)
+            if (Ready(state, stop))
                 tcs.TrySetResult();
         }
         SnapshotChanged += OnSnapshot;
@@ -159,8 +165,8 @@ public sealed class SessionEventBuffer : IAsyncDisposable
             lock (_gate)
             {
                 if (_lifetimeToken.IsCancellationRequested) return null;
-                if (_state is DebugSessionState.Stopped or DebugSessionState.Exited or DebugSessionState.Detached)
-                    return _lastStop;
+                if (Ready(_state, _lastStop))
+                    return _state == DebugSessionState.Stopped ? _lastStop : null;
             }
             using var closed = _lifetimeToken.Register(() => tcs.TrySetResult());
             try { await tcs.Task.WaitAsync(timeout, ct).ConfigureAwait(false); }
@@ -168,7 +174,7 @@ public sealed class SessionEventBuffer : IAsyncDisposable
             ct.ThrowIfCancellationRequested();
             if (_lifetimeToken.IsCancellationRequested) return null;
             lock (_gate)
-                return _state is DebugSessionState.Stopped or DebugSessionState.Exited or DebugSessionState.Detached ? _lastStop : null;
+                return _state == DebugSessionState.Stopped && Ready(_state, _lastStop) ? _lastStop : null;
         }
         finally
         {

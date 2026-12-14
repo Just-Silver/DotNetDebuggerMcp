@@ -543,7 +543,7 @@
   },
   {
     "name": "debug_wait",
-    "description": "查看或等待停点。waitSeconds=0（默认）立即返回当前会话状态（pid/状态/最近停点/退出码）。waitSeconds>0 等待同一会话的断点、异常、单步、进程退出或会话关闭。超时返回状态，取消结束等待，会话替换时请重新查询。默认附停点上下文（contextLines 可调，0 关闭）与目标最近控制台输出（outputLines 可调，0 关闭，可用 contains 筛选）。",
+    "description": "查看或等待停点。waitSeconds=0（默认）立即返回当前会话状态（pid/状态/最近停点/退出码）。waitSeconds>0 等待同一会话的断点、异常、单步、进程退出或会话关闭。继续执行后不会把已离开的停点当成新命中。超时返回状态，取消结束等待，会话替换时请重新查询。默认附停点上下文（contextLines 可调，0 关闭）与目标最近控制台输出（outputLines 可调，0 关闭，可用 contains 筛选）。",
     "inputSchema": {
       "type": "object",
       "properties": {

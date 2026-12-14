@@ -159,10 +159,25 @@ public sealed class LaunchLifecycleTests
                 using (var probe = Process.GetProcessById(active.ProcessId))
                     Assert.False(probe.HasExited, $"第 {i + 1} 轮：启动返回时目标已退出，首次执行窗口丢失。");
                 Assert.DoesNotContain(active.Output!.Tail(50), l => l.Text.Contains("[DebugTarget] start"));
-                var breakpoint = await active.Session.SetBreakpointAsync("DebugTarget.dll", token, 0,
-                    ct: TestContext.Current.CancellationToken);
-                await active.Session.ContinueAsync(TestContext.Current.CancellationToken);
-                var stop = await active.Buffer.WaitForStopAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
+                var ct = TestContext.Current.CancellationToken;
+                // 第一轮让消费者停在断点登记事件，确保继续已生效而缓冲仍显示入口停点。
+                using var resume = new ManualResetEventSlim();
+                var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (i == 0) active.Buffer.BreakpointsChanged += items =>
+                {
+                    if (items.Count == 0 || !blocked.TrySetResult()) return;
+                    resume.Wait(TimeSpan.FromSeconds(15), ct);
+                };
+                var breakpoint = await active.Session.SetBreakpointAsync("DebugTarget.dll", token, 0, ct: ct);
+                Task<Models.StopContext?> pending;
+                try
+                {
+                    if (i == 0) await blocked.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                    await active.Session.ContinueAsync(ct);
+                    pending = active.Buffer.WaitForStopAsync(TimeSpan.FromSeconds(15), ct);
+                }
+                finally { resume.Set(); }
+                var stop = await pending;
                 Assert.NotNull(stop);
                 Assert.Equal(breakpoint.Id, stop!.BreakpointId);
                 var modules = await active.Session.GetModulesAsync(TestContext.Current.CancellationToken);
