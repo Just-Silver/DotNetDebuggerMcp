@@ -28,9 +28,19 @@ public static class CorDebugBootstrap
             var version = dbgshim.CreateVersionStringFromModule(pid, clr.Path);
             var corDebug = dbgshim.CreateDebuggingInterfaceFromVersionEx(
                 CorDebugInterfaceVersion.CorDebugVersion_4_0, version);
-            corDebug.Initialize();
-            corDebug.SetManagedHandler(handler);
-            var process = corDebug.DebugActiveProcess(pid, win32Attach: false);
+            CorDebugProcess? process = null;
+            try
+            {
+                corDebug.Initialize();
+                corDebug.SetManagedHandler(handler);
+                process = corDebug.DebugActiveProcess(pid, win32Attach: false);
+            }
+            catch
+            {
+                // 已建接口未成功附加：仅此时对未进入附加态的 corDebug 收尾；收尾失败不掩盖原始错误。
+                try { corDebug.Terminate(); } catch { /* 收尾失败不掩盖原始附加错误 */ }
+                throw;
+            }
             return new BootstrapResult(corDebug, pid, process);
         }
         finally
@@ -61,9 +71,18 @@ public static class CorDebugBootstrap
             var version = dbgshim.CreateVersionStringFromModule(proc.ProcessId, clr.Path);
             var corDebug = dbgshim.CreateDebuggingInterfaceFromVersionEx(
                 CorDebugInterfaceVersion.CorDebugVersion_4_0, version);
-            corDebug.Initialize();
-            corDebug.SetManagedHandler(handler);
-            var process = corDebug.DebugActiveProcess(proc.ProcessId, win32Attach: false);
+            CorDebugProcess? process = null;
+            try
+            {
+                corDebug.Initialize();
+                corDebug.SetManagedHandler(handler);
+                process = corDebug.DebugActiveProcess(proc.ProcessId, win32Attach: false);
+            }
+            catch
+            {
+                try { corDebug.Terminate(); } catch { /* 收尾失败不掩盖原始附加错误 */ }
+                throw;
+            }
             dbgshim.CloseCLREnumeration(clrs);
 
             // 放行 CLR 继续启动（coreclr 已加载完成；此处可在设早期断点后再 SetEvent）

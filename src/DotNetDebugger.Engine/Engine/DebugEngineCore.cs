@@ -40,8 +40,18 @@ public sealed class DebugEngineCore : IAsyncDisposable
     private volatile bool _started;
     /// <summary>目标 pid（引导/CreateProcess 时记录）：退出竞态中 ICorDebug 无法给结论时，用 OS 存活作客观证据。</summary>
     private volatile int _processId;
-    /// <summary>DisposeAsync 幂等闸（Interlocked）：并发/重复释放只执行一次收口。</summary>
+    /// <summary>DisposeAsync 幂等闸：并发/重复释放单飞到同一次收口（后续调用方等同一次结果，不提前返回）。</summary>
     private int _disposeStarted;
+    private readonly object _disposeGate = new();
+    private TaskCompletionSource? _disposeCompletion;
+    /// <summary>泵线程托管线程 id（0=未启动）：用于识别「泵线程内重入释放」。仅启动线程首行写入、其后只读。</summary>
+    private int _pumpThreadId;
+    /// <summary>泵线程 finally 已确认 detach/目标退出（ReleaseDebugObjectsOnPumpThread 回报）。</summary>
+    private volatile bool _releaseConfirmed;
+    /// <summary>ICorDebug 接口收尾失败信息（目标已确认时非空）：释放须报「目标已断开、接口收尾失败」，不得报全部成功。</summary>
+    private volatile string? _interfaceCleanupFailure;
+    /// <summary>已发起进程 Terminate 请求（请求 ≠ 目标已退出；重复请求幂等，不再触碰已死 COM 对象）。</summary>
+    private volatile bool _terminateRequested;
     /// <summary>已请求停止命令泵：此后拒绝新命令，泵退出循环并由 MTA 线程完成资源释放。</summary>
     private volatile bool _pumpStopRequested;
     /// <summary>命令泵已进入执行循环（引导成功后置位；用于释放路径判断能否复用泵内 detach）。</summary>
@@ -225,6 +235,7 @@ public sealed class DebugEngineCore : IAsyncDisposable
 
         _thread = new Thread(() =>
         {
+            _pumpThreadId = Environment.CurrentManagedThreadId;
             try
             {
                 work();
@@ -242,15 +253,26 @@ public sealed class DebugEngineCore : IAsyncDisposable
             }
             finally
             {
-                _pumpRunning = false;
-                // 泵已退出：一并关闭命令入口，杜绝「退出窗口内新投递写进无人读取的队列」。
-                _pumpStopRequested = true;
-                _commandChannel.Writer.TryComplete();
-                // 单线程纪律的唯一收口点：所有 ICorDebug 释放（Terminate）与排队命令失败都在 MTA 线程完成。
-                FailPendingCommands();
-                ReleaseDebugObjectsOnPumpThread();
-                _outbound.Writer.TryComplete();
-                _pumpExited.TrySetResult();
+                // 泵线程 finally 必须兜底：任收尾步异常都不得逃逸线程（会崩整个进程且外部等待者永挂）。
+                try
+                {
+                    _pumpRunning = false;
+                    _pumpStopRequested = true;
+                    try { _commandChannel.Writer.TryComplete(); } catch { /* 已完成 */ }
+                    try { FailPendingCommands(); } catch { /* 排队命令失败不得阻止后续收口 */ }
+                    try { _releaseConfirmed = ReleaseDebugObjectsOnPumpThread(); }
+                    catch (Exception ex)
+                    {
+                        _releaseConfirmed = false;
+                        try { SafeLog("warn", $"释放收口异常（已兜底，退出信号仍完成）: {ex.Message}"); } catch { }
+                    }
+                    try { _outbound.Writer.TryComplete(); } catch { /* 已完成 */ }
+                }
+                catch { /* 最后防线：退出信号在外层 finally 完成 */ }
+                finally
+                {
+                    _pumpExited.TrySetResult();
+                }
             }
         });
         _thread.IsBackground = true;
@@ -264,19 +286,17 @@ public sealed class DebugEngineCore : IAsyncDisposable
     /// <summary>内部：CreateProcess 回调时记录进程对象（供 Continue/读线程用）。</summary>
     internal void SetProcess(CorDebugProcess process)
     {
-        // 同一原生指针经 GetOrCreateObjectForComInstance 返回同一 RCW 实例：重复记录是同实例覆盖，
-        // 不产生新引用；已包装的 Raw 不得手动 Release（会破坏包装层引用平衡），自然回收交给 RCW 策略。
-        if (ReferenceEquals(_process, process))
-        {
-            try { _processId = process.Id; } catch { /* 对象已退出：保留引导期记录 */ }
-            return;
-        }
+        // RCW 由包装层按原生指针单例托管，同一指针重复取得为同一外层 wrapper，自然回收；
+        // 不得对已包装的 Raw 手动 Release（会破坏包装层引用平衡）。这里只合一记录逻辑。
         _process = process;
         try { _processId = process.Id; } catch { /* 对象已退出：保留引导期记录 */ }
     }
 
     /// <summary>内部：ExitProcess 回调时标记目标已退出（detach 失败按预期处理）。</summary>
-    internal void MarkProcessExited() => _processExited = true;
+    internal void MarkProcessExited()
+    {
+        _processExited = true;
+    }
 
     private void DoBootstrap(Func<DbgShim, BootstrapResult> bootstrap, DebugSessionState state, CancellationToken ct)
     {
@@ -657,15 +677,6 @@ public sealed class DebugEngineCore : IAsyncDisposable
         => comError.Contains("PROCESS_TERMINATED", StringComparison.OrdinalIgnoreCase)
            || comError.Contains("OBJECT_NEUTERED", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>detach 前把进程停到 synchronized 态（<c>Detach</c> 要求）：已在停态则不动；Stop 失败仅记日志。</summary>
-    private void SafeStop()
-    {
-        if (_process is null) return;
-        if (_process.TryIsRunning(out var running) == HRESULT.S_OK && !running) return;
-        var hr = _process.TryStop(0);
-        if (hr != HRESULT.S_OK) Log("warn", $"Detach 前 Stop 未成功（{hr}）。");
-    }
-
     /// <summary>
     /// 终止目标进程（强制结束，非正常退出）——调试/验证结束后收口（disconnect 只断开调试、进程继续运行）。
     /// <para><b>运行态必须先停再终止</b>：<c>ICorDebugController::Terminate</c> 要求进程处于 synchronized（已停）态
@@ -677,25 +688,43 @@ public sealed class DebugEngineCore : IAsyncDisposable
         => PostAsync(() =>
         {
             var process = _process;
-            if (process is not null)
+            if (process is not null && !_terminateRequested && !_processExited)
             {
-                // 运行态：先 Stop 使其 synchronized（Stop 失败按「已停/已退出」容忍，让 Terminate 给出最终结论）。
-                try
+                var stateHr = process.TryIsRunning(out var running);
+                if (IsProcessGone(stateHr) || !IsTargetProcessAlive())
                 {
-                    if (process.TryIsRunning(out var running) != HRESULT.S_OK || running)
-                        process.Stop(0);
+                    MarkProcessExited();
                 }
-                catch (Exception ex)
+                else
                 {
-                    Log("warn", $"终止前 Stop 失败（按已停继续）: {ex.Message}");
+                    HRESULT hr = stateHr == HRESULT.S_OK && !running ? HRESULT.S_OK : process.TryStop(0);
+                    if (IsProcessGone(hr) || !IsTargetProcessAlive())
+                    {
+                        MarkProcessExited();
+                    }
+                    else if (hr == HRESULT.S_OK)
+                    {
+                        process.Terminate(exitCode);
+                        _terminateRequested = true;
+                        // 请求已发出 ≠ 目标已退出：_processExited 只由 ExitProcess 回调/OS 确证置位，
+                        // 释放路径再据 OS 存活/回调确认；此处不盲目标记。
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException(
+                            $"终止未确认：进程未能停入 synchronized（{hr}），已停止终止以避免未同步调用（目标状态请核对）。");
+                    }
                 }
-                process.Terminate(exitCode);
-                // Terminate 内部会自行 Continue 以派发 ExitProcess；目标已进入退出流程，释放时不再尝试 detach。
-                _processExited = true;
             }
-            _stoppedThreadId = -1;
-            Interlocked.Increment(ref _stopSerial); // 终止后无停点：旧停点采集的写值命令一并失效
-            PublishState(DebugSessionState.Exited, $"terminated (exitCode={exitCode})");
+            else if (process is not null && !IsTargetProcessAlive())
+            {
+                // 重复请求或已请求后目标消失：幂等（证据确证退出），不再触碰已死 COM。
+                MarkProcessExited();
+            }
+            LeaveStop();
+            // ExitProcess 回调或 OS 确认前，不能把已受理的终止请求作为退出事件。
+            if (_processExited) PublishState(DebugSessionState.Exited, "process exited");
+            else if (_terminateRequested) SafeLog("info", $"termination requested (exitCode={exitCode})");
             return Task.CompletedTask;
         }, ct);
 
@@ -2253,50 +2282,92 @@ public sealed class DebugEngineCore : IAsyncDisposable
     private long NextSeq() => Interlocked.Increment(ref _seq);
 
     /// <summary>
-    /// 释放：**所有 ICorDebug 收尾都在专用 MTA 线程完成**。仍附加时复用 <see cref="DisconnectAsync"/> 的已验证
-    /// 泵内 detach 序（恢复运行 → 清断点 → Stop+Detach；停点态裸 detach 会 fail-fast 打死目标），随后请求泵停止并
-    /// **异步等待线程退出**（不再同步 Join 阻塞调用线程）；泵线程最终统一失败排队命令并释放 ICorDebug。
+    /// 外部调用共享泵退出和断开确认。泵内重入只请求停止，不能等待自身退出。
     /// </summary>
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0) return;
-
-        // 1) 仍在运行/附加：先走泵内 detach（命令经泵串行执行，保持 ICorDebug 单线程纪律）。
-        //    释放路径不应无限等待（引导/泵异常时可能已无法接单），用有限取消兜底后进入强制收口。
-        if (_pumpRunning && !_pumpStopRequested && !_processExited && !_detached)
+        TaskCompletionSource completion;
+        bool owner;
+        lock (_disposeGate)
         {
-            using var disconnectCts = new CancellationTokenSource(DisconnectTimeout);
-            try
+            if (_disposeCompletion is null)
             {
-                // 排队阶段的取消由 PostAsync 的类型化取消处理；执行中的命令不可中途放弃（不伪报未执行），
-                // 故外层再加硬超时，只用于「泵被卡住」时仍能完成释放。
-                await DisconnectAsync(disconnectCts.Token).WaitAsync(DisconnectTimeout).ConfigureAwait(false);
+                _disposeCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                owner = true;
             }
-            catch (TimeoutException)
+            else owner = false;
+            completion = _disposeCompletion;
+        }
+        Interlocked.Exchange(ref _disposeStarted, 1);
+        var onPumpThread = _pumpThreadId != 0 && Environment.CurrentManagedThreadId == _pumpThreadId;
+        if (onPumpThread) RequestPumpStop();
+        if (owner) _ = DisposeCoreAsync(completion);
+        return onPumpThread ? ValueTask.CompletedTask : new ValueTask(completion.Task);
+    }
+
+    private async Task DisposeCoreAsync(TaskCompletionSource completion)
+    {
+        Exception? failure = null;
+        try
+        {
+            // 1) 仍在运行/附加：先走泵内 detach（命令经泵串行执行，保持 ICorDebug 单线程纪律）。
+            if (_pumpRunning && !_pumpStopRequested && !_processExited && !_detached)
             {
-                SafeLog("warn", $"释放时断开超时（{DisconnectTimeout.TotalSeconds:0}s）：断开命令可能仍在执行，未确认 detach。");
+                using var disconnectCts = new CancellationTokenSource(DisconnectTimeout);
+                try
+                {
+                    await DisconnectAsync(disconnectCts.Token).WaitAsync(DisconnectTimeout).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    SafeLog("warn", $"释放时断开超时（{DisconnectTimeout.TotalSeconds:0}s）：断开命令可能仍在执行，未确认 detach。");
+                }
+                catch (Exception ex) { SafeLog("warn", $"释放时断开失败：{ex.Message}"); }
             }
-            catch (Exception ex) { SafeLog("warn", $"释放时断开失败：{ex.Message}"); }
-        }
 
-        // 2) 请求停止并关闭命令入口：此后的投递立即失败；已排队的由泵线程退出时显式失败。
-        RequestPumpStop();
-        if (_thread is null)
-        {
-            // 从未启动（只构造未 Launch/Attach 或启动前失败）：无泵线程可等，直接收口。
-            FailPendingCommands();
-            _outbound.Writer.TryComplete();
-            _pumpExited.TrySetResult();
-            return;
+            // 2) 请求停止并关闭命令入口：此后的投递立即失败；已排队的由泵线程退出时显式失败。
+            RequestPumpStop();
+            if (_thread is null)
+            {
+                // 从未启动（只构造未 Launch/Attach 或启动前失败）：无泵线程可等，直接收口。
+                FailPendingCommands();
+                _releaseConfirmed = _corDebug is null || _process is null;
+                _outbound.Writer.TryComplete();
+                _pumpExited.TrySetResult();
+            }
+            else
+            {
+                // 3) 异步等待泵线程退出（MTA 线程在其中完成 detach 兜底）。
+                try { await _pumpExited.Task.WaitAsync(PumpExitTimeout).ConfigureAwait(false); }
+                catch (TimeoutException)
+                {
+                    SafeLog("warn", $"等待调试线程退出超时（{PumpExitTimeout.TotalSeconds:0}s）：目标可能仍被附加，后续 attach 可能失败。");
+                    failure = new DebugDisposeException(
+                        $"释放未确认：等待调试线程退出超时（{PumpExitTimeout.TotalSeconds:0}s），detach/目标退出未确认；目标可能仍被附加。重复 DisposeAsync 将如实再报同一未确认结果。");
+                }
+                _outbound.Writer.TryComplete();
+                if (failure is null && !_releaseConfirmed)
+                {
+                    failure = new DebugDisposeException(
+                        "释放未确认：泵线程收口未取得 detach 成功或目标已退出证据（可能停在停点被跳过 detach）；目标可能仍被附加。");
+                }
+                else if (failure is null && _interfaceCleanupFailure is not null)
+                {
+                    // 目标已断开/退出 ≠ 接口已收尾：分开回报，不得报全部成功。
+                    failure = new DebugDisposeException(
+                        $"目标已断开/退出，但 ICorDebug 接口收尾失败：{_interfaceCleanupFailure}");
+                }
+            }
         }
-
-        // 3) 异步等待泵线程退出（MTA 线程在其中完成 detach 兜底 + ICorDebug.Terminate）。
-        try { await _pumpExited.Task.WaitAsync(PumpExitTimeout).ConfigureAwait(false); }
-        catch (TimeoutException)
+        catch (Exception ex)
         {
-            SafeLog("warn", $"等待调试线程退出超时（{PumpExitTimeout.TotalSeconds:0}s）：目标可能仍被附加，后续 attach 可能失败。");
+            failure ??= new DebugDisposeException($"释放失败：{ex.Message}", ex);
         }
-        _outbound.Writer.TryComplete();
+        finally
+        {
+            if (failure is null) completion.TrySetResult();
+            else completion.TrySetException(failure);
+        }
     }
 
     /// <summary>停止命令泵：拒绝新命令并关闭队列写入端（幂等）。</summary>
@@ -2329,54 +2400,65 @@ public sealed class DebugEngineCore : IAsyncDisposable
     /// <c>ICorDebug::Terminate</c>（coreclr 对仍有存活 process 的 Terminate 返回 CORDBG_E_ILLEGAL_SHUTDOWN_ORDER
     /// 并泄漏事件线程，故不满足时**不调用**）。
     /// </summary>
-    private void ReleaseDebugObjectsOnPumpThread()
+    private bool ReleaseDebugObjectsOnPumpThread()
     {
         var process = _process;
-        if (process is not null && !_processExited && !_detached)
+        var confirmed = _detached || _processExited;
+        if (process is not null && !confirmed)
         {
-            var stateHr = process.TryIsRunning(out var running);
+            // 单次 TryIsRunning 定状态；运行态与初始冻结（未发布停点）同走 DetachFromPump
+            // （其内已含停点拒绝/Stop→Detach/已退出确证），不再重复分支。
+            var stateHr = process.TryIsRunning(out _);
             if (IsProcessGone(stateHr))
             {
-                MarkProcessExited(); // 对象已退出/被 neuter：无可断开对象
+                MarkProcessExited();
+                confirmed = true;
             }
             else if (!IsTargetProcessAlive())
             {
-                MarkProcessExited(); // OS 确认已退出（ICorDebug 只给出 E_ACCESSDENIED 之类）
+                MarkProcessExited();
+                confirmed = true;
                 SafeLog("info", "释放：目标进程已退出（OS 确认），无需 detach。");
             }
-            else if (stateHr == HRESULT.S_OK && running)
+            else if (stateHr == HRESULT.S_OK)
             {
-                // 运行态：清断点 → Stop → Detach（复用 DisconnectAsync 已验证序）。
                 try
                 {
                     _breakpoints.Clear();
-                    DetachFromPump();
+                    var r = DetachFromPump();
+                    confirmed = r == DetachAttemptResult.Detached || r == DetachAttemptResult.ProcessGone;
                 }
                 catch (Exception ex)
                 {
                     SafeLog("warn", $"释放时 detach 失败（目标可能仍被附加）：{ex.Message}");
                 }
             }
-            else if (stateHr == HRESULT.S_OK)
-            {
-                SafeLog("warn", "释放兜底跳过 detach：进程停在断点/首次停点，停态裸 detach 会 fail-fast 打死目标"
-                    + "（正常释放路径应已由 DisconnectAsync 完成）。");
-            }
             else
             {
                 SafeLog("warn", $"释放：无法判定进程状态（{stateHr}），跳过 detach。");
             }
         }
-
-        if (_processExited || _detached)
+        else if (process is null)
         {
+            confirmed = true; // 从未附加到目标进程：无 detach 对象，接口收尾即可
+        }
+
+        if (confirmed)
+        {
+            // 目标已断开/已退出（或从未附加）才调 ICorDebug.Terminate；接口收尾失败须与目标
+            // 确认分开回报（_interfaceCleanupFailure），释放不得据此报「全部成功」。
             try { _corDebug?.Terminate(); }
-            catch (Exception ex) { SafeLog("warn", $"释放 ICorDebug 失败：{ex.Message}"); }
+            catch (Exception ex)
+            {
+                _interfaceCleanupFailure = ex.Message;
+                SafeLog("warn", $"目标已断开/退出，但 ICorDebug 接口收尾失败：{ex.Message}");
+            }
         }
         else if (_corDebug is not null)
         {
-            SafeLog("warn", "释放时既未 detach 也未收到 ExitProcess，跳过 ICorDebug.Terminate（避免未定义状态；目标可能仍被附加）。");
+            SafeLog("warn", "释放未确认：既未 detach 也未收到 ExitProcess，跳过 ICorDebug.Terminate（避免未定义状态；目标可能仍被附加）。");
         }
+        return confirmed;
     }
 
     /// <summary>释放路径日志：事件汇由消费方实现，异常/已停止都不应让 Dispose 抛出。</summary>

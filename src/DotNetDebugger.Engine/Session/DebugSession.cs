@@ -43,7 +43,12 @@ public sealed class DebugSession : IAsyncDisposable
         catch
         {
             // 启动失败必须释放 core：否则泄漏 MTA 线程与已 Initialize 的 ICorDebug，目标被残留附加、后续 attach 恒失败。
-            await core.DisposeAsync().ConfigureAwait(false);
+            // 释放未确认不得掩盖原始启动错误（调用方以原因为据）；释放异常只记日志线索、不替换原异常。
+            try { await core.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception disposeEx)
+            {
+                System.Diagnostics.Debug.WriteLine($"启动失败后释放未确认（原始错误优先）: {disposeEx.Message}");
+            }
             throw;
         }
         return new DebugSession(sessionId, core);
