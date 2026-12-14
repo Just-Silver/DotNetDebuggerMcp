@@ -61,9 +61,14 @@ public sealed class RuntimeEvidenceHistoryTests
     public void 载荷超过单记录预算时保留索引并报告原件不可读()
     {
         var history = new RuntimeEvidenceHistory(TimeProvider.System);
-        history.Append(First, "get", "17", new string('a', 2_097_152));
+        // 字符串的 JSON 外层引号占两个字节。
+        history.Append(First, "get", "17", new string('a', 2_097_150));
+        var exact = Assert.Single(history.List(All, 0, null, 5, includeEvidence: true).Entries);
+        Assert.True(exact.EvidenceRetained);
+        Assert.Equal(2_097_152, exact.Fragment!.TotalBytes);
+        history.Append(First, "get", "17", new string('a', 2_097_151));
 
-        var entry = Assert.Single(history.List(All, 0, null, 5, includeEvidence: true).Entries);
+        var entry = Assert.Single(history.List(All, exact.Id, null, 5, includeEvidence: true).Entries);
         Assert.False(entry.EvidenceRetained);
         Assert.Equal("PayloadLimit", entry.EvidenceUnavailableReason);
         Assert.Null(history.Get(entry.Id, All)!.Evidence);

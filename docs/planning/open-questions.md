@@ -6,6 +6,10 @@
 
 ## 活跃（未关闭）
 
+### #21 快速附加与断开的低频原生故障
+
+旧版本压力运行曾出现 `ERROR_INVALID_PARAMETER` 和 `ComObject.Finalize → Marshal.Release` 访问冲突。缺少能够关联具体引用及释放顺序的原始转储，仍须跟踪。若再现，保留运行时和依赖版本、原生转储、附加及断开时序、目标退出状态与泵退出证据，分别核实故障。停态守卫和首次断点修正不能证明终结器故障已消除。
+
 ### #20 Phase 08 SDK 2.4.1 统一与合同验收
 
 - **源码现状**：宿主、`DotNetDebuggerMcp.Client` 与宿主测试项目均已引用 `ModelContextProtocol` 2.4.1；独立合同宿主 `tests/Fixtures/SdkContractHost` 使用同版本。`SdkContractTests` 经真实 stdio 覆盖必填/可选 schema、原生类型、可空与显式 null、`structuredContent`/`outputSchema`、`IsError` 以及取消令牌传播。
@@ -22,6 +26,7 @@
 - **源码现状**：stdout/stderr 隔离下仅使用 stdio 传输；服务端能力族开关、工具注册过滤与按族握手已移除，全部 `[McpServerToolType]` 统一注册；运行时证据历史 `RuntimeHistory`、按文件指纹失效的缓存键、`PageSpec`/`CursorPage` 分页基元、`Results.AgentFailure` 与宿主退出资源释放均已落地。
 - **Phase 08** 使用 IPC v7。两版 stdio 已验证运行时历史查询、稳定翻页与宿主重启；真实模型实际取得结构化原件。最终源码版本与独立验收的对应关系见阶段审查包。
 - **关联项**　#11、#13、#15 已有独立处置证据，见历史已解决部分。#17 的深路径问题仍需核对安装路径。
+- **Phase 08-R1**　无参数短目标首次漏断、历史查询需先取索引、单条反编译超限驻留和保留写入时间替换的陈旧命中已有真实复现与修正证据。适用条件见[当前架构](../architecture-current.md)。原生释放问题单列 #21。
 - **关闭要求**：Phase 08 验收（真实 stdio/OpenCode 调用与真实 AI 任务）及 Phase 10 复审；不以源码存在或单元测试夹具替代端到端证据。
 
 ### #17 Phase 04 日志合成、等待语义及 Windows 路径

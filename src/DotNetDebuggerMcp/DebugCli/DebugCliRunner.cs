@@ -20,8 +20,8 @@ internal static class DebugCliRunner
 
             var breakpoint = await active.Session.SetBreakpointAsync(module, methodToken, ilOffset, ct: ct);
             Console.WriteLine(breakpoint.IsBound
-                ? $"断点已设（已绑定）: [{breakpoint.Id}] {breakpoint}"
-                : $"断点已登记（待绑定，模块加载后自动绑定）: [{breakpoint.Id}] {breakpoint}");
+                ? $"断点已设（已绑定）: {breakpoint}"
+                : $"断点已登记（待绑定，模块加载后尝试绑定）: {breakpoint}");
             await active.Session.ContinueAsync(ct);
             var stop = await active.Buffer.WaitForStopAsync(timeout, ct);
             if (stop is null || stop.BreakpointId != breakpoint.Id)

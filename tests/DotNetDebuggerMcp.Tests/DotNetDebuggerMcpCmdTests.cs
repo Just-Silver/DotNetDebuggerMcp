@@ -179,6 +179,7 @@ public class DotNetDebuggerMcpCmdTests
         Assert.Contains("tree", text);
         Assert.Contains("OutcomeUnknown", text);
         Assert.Contains("runtime_history", text); // 运行时证据查询：握手必须给 agent 可见入口
+        Assert.Contains("includeEvidence=true", text);
         Assert.Contains("## 何时使用", text);
         Assert.DoesNotContain("## 工具一览", text);
     }

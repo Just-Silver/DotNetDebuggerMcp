@@ -21,9 +21,9 @@ namespace DotNetDebuggerMcp.Tools.Debugger;
 [McpServerToolType]
 public static class DebugBreakpointTool
 {
-    /// <summary>行断点定位失败的通用指引（CI 实录：刚 launch 的目标模块可能尚未完成加载——attach 窗口竞速）。</summary>
+    /// <summary>行断点定位失败时保留首次执行前登记断点的机会。</summary>
     private const string LineBreakpointRetryHint =
-        "刚 debug_launch 的目标其模块可能尚未加载完（attach 竞速窗口）——先 debug_continue 进入运行（目标带启动延迟则停在其窗口内）再设行断点，或用 token 方式登记待绑定。";
+        "模块未加载时可先用方法 token 登记待绑定断点，再 debug_continue。用 debug_breakpoint(action=list) 核对绑定状态。";
     /// <summary>
     /// 设置断点：按 模块名 + 方法 token（0x06 开头）+ IL offset 定位，或 typeName+memberName 成员级、typeName+line 反编译行、sourcePath+line 源码行定位。模块已加载即绑定；
     /// 未加载登记为 pending（加载后自动绑定）。返回断点 id。

@@ -62,7 +62,7 @@ internal static class HandshakeText
     private const string ConventionDebug =
         "动态调试控制类工具异步返回（带默认超时），进程停点信息用查询类工具（`debug_wait`/`debug_frame`）获取。";
     private const string ConventionDebugFrozen =
-        "attach 后进程冻结在附加执行点、launch 可解析入口的目标停在 Main 入口点首指令前，均可直接读栈；入口不可解析时 launch 回退为冻结于启动期。";
+        "attach 后冻结在附加执行点。launch 自动运行到可解析的 Main 首指令前，启动钩子可能已执行；入口不可解析时冻结在启动期。待绑定断点在模块加载时尝试绑定，实际命中用 debug_wait 确认。";
 
     /// <summary>UI 段中「可独立用 debug_attach 调试 CLR」的补充句。</summary>
     private const string UseUiDebugIndependent = "可独立用 debug_attach 调试 CLR；进程暂停时不会自动 debug_continue。";
