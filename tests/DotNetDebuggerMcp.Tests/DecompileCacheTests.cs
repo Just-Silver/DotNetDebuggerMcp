@@ -31,10 +31,10 @@ public class DecompileCacheTests
         {
             var path = Path.Combine(dir.FullName, "a.dll");
             var replacement = path + ".new";
-            await File.WriteAllTextAsync(path, "v1");
+            await File.WriteAllTextAsync(path, "v1", TestContext.Current.CancellationToken);
             var key = cache.BuildKey(path, "sig");
             Assert.True(cache.TryPutCurrent(key, Lines("old")));
-            await File.WriteAllTextAsync(replacement, "v2");
+            await File.WriteAllTextAsync(replacement, "v2", TestContext.Current.CancellationToken);
             File.SetLastWriteTimeUtc(replacement, File.GetLastWriteTimeUtc(path));
             File.Move(replacement, path, overwrite: true);
             Assert.Null(cache.Get(cache.BuildKey(path, "sig")));
