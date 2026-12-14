@@ -268,7 +268,12 @@ public sealed class ComLifecycleTests
             var before = core.StopSerial;
             await core.TerminateAsync(exitCode: 0, ct: ct);
             Assert.True(core.StopSerial > before, "Terminate 后停点序号必须失效");
+            await core.DisposeAsync();
             await WaitForExitAsync(target, ct);
+            var exited = false;
+            await foreach (var e in core.Events.ReadAllAsync(ct))
+                exited |= e.Payload is SessionStateChangedPayload { State: DebugSessionState.Exited };
+            Assert.True(exited, "终止后立即释放必须保留真实退出通知");
         }
         finally
         {
@@ -364,10 +369,7 @@ public sealed class ComLifecycleTests
         try
         {
             await core.AttachAsync(target.Id, ct);
-            // 从不 Continue、从不 Disconnect：进程仍在 attach 初始冻结（启动配置态）。
-            // 主库消费契约（7a219b6 ForceReset/宿主退出、bf05c9c CLI 收尾）：直接 DisposeAsync
-            // 本身须有界断开并确认，目标存活且可再附加；失败以 DebugDisposeException 传播，
-            // 由管理器收尾捕获/记录，CLI 不得抢先报「完成」。
+            // 保持附加初始冻结状态，检验宿主退出时没有显式断开命令的路径。
             await core.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(20), ct);
             Assert.False(target.HasExited, "直接释放不得打死仍在启动点冻结的目标");
             again = await DebugSession.AttachAsync(target.Id, null, ct);

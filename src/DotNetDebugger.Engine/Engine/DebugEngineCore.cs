@@ -62,6 +62,9 @@ public sealed class DebugEngineCore : IAsyncDisposable
     private volatile bool _detached;
     /// <summary>目标进程已退出（ExitProcess 回调置位）：detach 对已退出进程失败属预期，不报错。</summary>
     private volatile bool _processExited;
+    private readonly object _exitGate = new();
+    private bool _exitCallbackReceived;
+    private bool _exitPublished;
 
     // 调试对象（仅在 MTA 线程创建/使用；_process 跨回调线程写/命令泵线程读，volatile）
     private CorDebug? _corDebug;
@@ -296,6 +299,23 @@ public sealed class DebugEngineCore : IAsyncDisposable
     internal void MarkProcessExited()
     {
         _processExited = true;
+    }
+
+    internal void SignalExitCallback()
+    {
+        lock (_exitGate)
+        {
+            _exitCallbackReceived = true;
+            Monitor.Pulse(_exitGate);
+        }
+    }
+
+    internal void PublishProcessExit()
+    {
+        MarkProcessExited();
+        if (_exitPublished) return;
+        _exitPublished = true;
+        PublishState(DebugSessionState.Exited, "process exited");
     }
 
     private void DoBootstrap(Func<DbgShim, BootstrapResult> bootstrap, DebugSessionState state, CancellationToken ct)
@@ -573,7 +593,6 @@ public sealed class DebugEngineCore : IAsyncDisposable
             throw new InvalidOperationException(
                 $"断开调试失败：{ex.Message}（目标进程可能仍被附加；若为外部调试器残留，需重启目标恢复）。", ex);
         }
-        _detached = true;
         LeaveStop();
         PublishState(DebugSessionState.Detached, "detached");
     }
@@ -723,7 +742,7 @@ public sealed class DebugEngineCore : IAsyncDisposable
             }
             LeaveStop();
             // ExitProcess 回调或 OS 确认前，不能把已受理的终止请求作为退出事件。
-            if (_processExited) PublishState(DebugSessionState.Exited, "process exited");
+            if (_processExited) PublishProcessExit();
             else if (_terminateRequested) SafeLog("info", $"termination requested (exitCode={exitCode})");
             return Task.CompletedTask;
         }, ct);
@@ -2311,7 +2330,7 @@ public sealed class DebugEngineCore : IAsyncDisposable
         try
         {
             // 1) 仍在运行/附加：先走泵内 detach（命令经泵串行执行，保持 ICorDebug 单线程纪律）。
-            if (_pumpRunning && !_pumpStopRequested && !_processExited && !_detached)
+            if (_pumpRunning && !_pumpStopRequested && !_processExited && !_detached && !_terminateRequested)
             {
                 using var disconnectCts = new CancellationTokenSource(DisconnectTimeout);
                 try
@@ -2404,7 +2423,7 @@ public sealed class DebugEngineCore : IAsyncDisposable
     {
         var process = _process;
         var confirmed = _detached || _processExited;
-        if (process is not null && !confirmed)
+        if (process is not null && !confirmed && !_terminateRequested)
         {
             // 单次 TryIsRunning 定状态；运行态与初始冻结（未发布停点）同走 DetachFromPump
             // （其内已含停点拒绝/Stop→Detach/已退出确证），不再重复分支。
@@ -2441,6 +2460,24 @@ public sealed class DebugEngineCore : IAsyncDisposable
         else if (process is null)
         {
             confirmed = true; // 从未附加到目标进程：无 detach 对象，接口收尾即可
+        }
+
+        if (process is not null && !_detached && (_processExited || _terminateRequested))
+        {
+            // OS 退出可早于 CLR 从调试列表移除进程。只有 ExitProcess 回调到达后，
+            // 专用 MTA 线程才可调用 ICorDebug.Terminate，不能在回调线程上清理。
+            lock (_exitGate)
+            {
+                if (!_exitCallbackReceived) Monitor.Wait(_exitGate, PumpExitTimeout);
+                if (!_exitCallbackReceived)
+                {
+                    _interfaceCleanupFailure = "未收到 CLR ExitProcess 回调，已跳过 ICorDebug.Terminate。";
+                    SafeLog("warn", _interfaceCleanupFailure);
+                    return _processExited;
+                }
+            }
+            PublishProcessExit();
+            confirmed = true;
         }
 
         if (confirmed)

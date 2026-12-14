@@ -27,8 +27,12 @@ public sealed class CallbackHandler
         _core = core;
         _breakpoints = breakpoints;
 
-        // 回调线程只入队；处理在命令泵线程（HandleEvent）
-        cb.OnAnyEvent += (_, e) => core.EventChannelWriter.TryWrite(e);
+        cb.OnAnyEvent += (_, e) =>
+        {
+            core.EventChannelWriter.TryWrite(e);
+            // 泵可能已停止消费队列，退出通知仍需唤醒执行接口清理的 MTA 线程。
+            if (e is ExitProcessCorDebugManagedCallbackEventArgs) core.SignalExitCallback();
+        };
     }
 
     /// <summary>设置 first-chance 异常过滤器（null=全部放行）。</summary>
@@ -72,8 +76,7 @@ public sealed class CallbackHandler
                     _core.Log("info", $"CreateProcess pid={cp.Process?.Id}");
                     break;
                 case ExitProcessCorDebugManagedCallbackEventArgs:
-                    _core.MarkProcessExited();
-                    _core.PublishState(DebugSessionState.Exited, "process exited");
+                    _core.PublishProcessExit();
                     _initialHold = false;
                     return; // 进程已退出：不 Continue
                 case LoadModuleCorDebugManagedCallbackEventArgs lm:
