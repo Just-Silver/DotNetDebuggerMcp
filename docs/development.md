@@ -26,6 +26,8 @@ DotNetDebuggerMcp 是面向 AI 开发者的 .NET 开发调试工具。MCP 采集
 
 提交与交付按[Git 里程碑](../AGENTS.md#git-里程碑强制)执行。隔离复验记录源码 commit 和 tree、程序集版本与 SHA-256。仅版本号相同无法证明测试加载了同一份程序集。使用临时索引从各自基准应用增量及累计补丁，分别核对结果树。源码包逐文件对照 Git blob，避免工作区换行转换影响核验。
 
+Windows 上 `git archive` 也可能受 `core.autocrlf=true` 影响，导出的文本与 Git blob 字节不同。隔离构建可用 `git -c core.autocrlf=false -c core.eol=lf archive --format=tar -o <输出文件> <提交>`，解包后逐文件核验再构建。直接生成源码包时可用 `git cat-file --batch` 读取原始内容。
+
 修改 CLR 启动或断点绑定后，先直接无参数运行 `DebugTarget.exe` 核对正常输出和退出，再分别经 CLI 与真实 stdio 启动无参数目标。确认实际首次命中 `Work` 并读取当前帧。保留逐轮输出、退出状态、失败和复跑记录。长目标可用于验证持续交互，须与短目标分开统计。
 
 - 全项目强制异步优先。I/O、IPC、进程通信及长请求优先使用原生异步 API，按需要返回 `Task`、`Task<T>` 或其他合适的原生异步形式。取消 `Task<string>` 限制不改变异步原则。不要用 `Task.Run` 包装同步 I/O 来制造异步，也不要在 Dispatcher 上同步等待长操作。
