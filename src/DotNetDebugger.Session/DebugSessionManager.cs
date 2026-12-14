@@ -92,10 +92,17 @@ public sealed class ActiveDebugSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await Buffer.DisposeAsync();
-        await Session.DisposeAsync();
-        _process?.Dispose();
-        _launchResources?.Dispose();
+        try
+        {
+            try { await Buffer.DisposeAsync().ConfigureAwait(false); }
+            finally { await Session.DisposeAsync().ConfigureAwait(false); }
+        }
+        finally
+        {
+            // 引擎未确认断开时也必须释放宿主自己的句柄，且不得终止附加目标。
+            try { _process?.Dispose(); }
+            finally { _launchResources?.Dispose(); }
+        }
     }
 
     /// <summary>是否 launch 启动的会话（持有 OS 进程句柄 → 可绕过 ICorDebug 直接终止）。</summary>
@@ -157,7 +164,11 @@ public sealed class DebugSessionManager : IAsyncDisposable
         foreach (var observer in Delegate.EnumerateInvocationList(ActiveSessionChanged))
         {
             try { observer(active); }
-            catch (Exception error) { Actions.Log(nameof(ActiveSessionChanged), "", error.GetType().Name); }
+            catch (Exception error)
+            {
+                try { Actions.Log(nameof(ActiveSessionChanged), "", error.GetType().Name); }
+                catch { /* 日志也有外部订阅者，不能让其回滚已完成的会话交接。 */ }
+            }
         }
     }
 
@@ -200,7 +211,7 @@ public sealed class DebugSessionManager : IAsyncDisposable
     /// <summary>
     /// 启动并附加，额外允许宿主在启动前改写 <see cref="System.Diagnostics.ProcessStartInfo"/>（如 Startup Hook 注入）、
     /// 在进程创建后立即拿到同一 <see cref="System.Diagnostics.Process"/>（如绑定目标 pid）。
-    /// <para>回调不得改变「启动后不等 Agent Ready、不自动 continue」的既有语义。</para>
+    /// <para>回调不等待 Agent Ready。可解析入口时由管理器推进至入口停点。</para>
     /// </summary>
     public async Task<ActiveDebugSession> LaunchAndAttachAsync(string commandLine,
         Action<System.Diagnostics.ProcessStartInfo>? configureStartInfo,
@@ -475,11 +486,11 @@ public sealed class DebugSessionManager : IAsyncDisposable
         return stop.StopSerial;
     }
 
-    private static async Task ShutdownEngineSessionAsync(DebugSession? session)
+    private async Task ShutdownEngineSessionAsync(DebugSession? session)
     {
         if (session is null) return;
-        try { await session.DisconnectAsync().ConfigureAwait(false); } catch { }
-        try { await session.DisposeAsync().ConfigureAwait(false); } catch { }
+        try { await session.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception ex) { Actions.Log("launch", session.SessionId, ex.Message); }
     }
 
     private static string DescribeEarlyExit(LaunchTargetPlan plan, System.Diagnostics.Process process,
@@ -516,6 +527,7 @@ public sealed class DebugSessionManager : IAsyncDisposable
     public async Task CloseAsync(CancellationToken ct = default)
     {
         await _lifecycle.WaitAsync(ct).ConfigureAwait(false);
+        var cleared = false;
         try
         {
             ActiveDebugSession? toClose;
@@ -523,40 +535,36 @@ public sealed class DebugSessionManager : IAsyncDisposable
             if (toClose is not null)
             {
                 await toClose.Session.DisconnectAsync(ct).ConfigureAwait(false); // 失败抛中文（不静默）；此时 _active 保留
-                lock (_gate) { if (ReferenceEquals(_active, toClose)) _active = null; }
+                lock (_gate) { if (ReferenceEquals(_active, toClose)) { _active = null; cleared = true; } }
                 await toClose.DisposeAsync().ConfigureAwait(false);
             }
         }
         finally
         {
             _lifecycle.Release();
+            if (cleared) NotifyActiveSessionChanged(null);
         }
-        NotifyActiveSessionChanged(null);
     }
 
     /// <summary>
-    /// 强制释放调试会话（**不杀目标进程**）：先经**泵内、带 resume 的断开路径**（与 <see cref="CloseAsync"/> 同一序：
-    /// 恢复运行 → 清断点 → detach）真正 detach，再释放引擎。用于会话/引擎状态不一致（书签与引擎不匹配、
-    /// disconnect 失败残留）时的收口——**不**直接走 <c>DisposeAsync</c> 的 off-pump detach（那不会真正 detach，
-    /// 目标仍被附加、后续 attach 恒失败）。
-    /// 与 <see cref="TerminateAsync"/> 的区别：后者结束目标进程，本方法不。
+    /// 撤销当前会话，由引擎在命令泵执行有界断开，不终止目标。释放未确认时传播错误，书签不恢复。
     /// </summary>
     public async Task<bool> ForceResetAsync(CancellationToken ct = default)
     {
         await _lifecycle.WaitAsync(ct).ConfigureAwait(false);
+        ActiveDebugSession? toClose = null;
         try
         {
-            ActiveDebugSession? toClose;
             lock (_gate) { toClose = _active; _active = null; }
             if (toClose is null) return false;
-            try { await toClose.Session.DisconnectAsync(ct).ConfigureAwait(false); } catch { /* 强制路径：断开失败仍继续释放（已如实记日志） */ }
+            // 引擎释放本身包含有界断开。额外先排一次断开会在泵被占住时无限等待。
             await toClose.DisposeAsync().ConfigureAwait(false);
         }
         finally
         {
             _lifecycle.Release();
+            if (toClose is not null) NotifyActiveSessionChanged(null);
         }
-        NotifyActiveSessionChanged(null);
         return true;
     }
 
@@ -679,19 +687,21 @@ public sealed class DebugSessionManager : IAsyncDisposable
     }
 
     /// <summary>
-    /// 被 <see cref="ActivateAsync"/> 替换的旧会话：先断开再释放。两步都吞异常——
-    /// 后台任务不再产生未观察异常，也不会因断开失败而跳过释放。
+    /// 替换后的旧会话由引擎执行有界断开，释放失败只记入原会话的诊断。
     /// </summary>
     private static async Task DisposeSupersededAsync(ActiveDebugSession old)
     {
-        try { await old.Session.DisconnectAsync().ConfigureAwait(false); } catch { }
-        try { await old.DisposeAsync().ConfigureAwait(false); } catch { }
+        try { await old.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            try { old.Actions.Log("dispose", old.Session.SessionId, ex.Message); } catch { }
+        }
     }
 
-    /// <summary>释放管理器：尽力断开当前会话，不抛（Dispose 语义）。</summary>
+    /// <summary>宿主退出时撤销会话，未确认的引擎清理交给宿主报告。</summary>
     public async ValueTask DisposeAsync()
     {
-        try { await CloseAsync(); } catch { /* Dispose 不抛：断开失败已在 CloseAsync 内如实上报过调用方 */ }
+        await ForceResetAsync().ConfigureAwait(false);
     }
 
     /// <summary>

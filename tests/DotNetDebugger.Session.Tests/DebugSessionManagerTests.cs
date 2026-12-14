@@ -13,6 +13,30 @@ namespace DotNetDebugger.Session.Tests;
 public sealed class DebugSessionManagerTests
 {
     [Fact]
+    public async Task 宿主退出时引擎已断开也要撤销活动会话并释放启动句柄()
+    {
+        var manager = new DebugSessionManager();
+        System.Diagnostics.Process? launchHandle = null;
+        var active = await manager.LaunchAndAttachAsync($"\"{TestTarget.DebugTargetExe}\" sleep 30",
+            null, process => launchHandle = process, ct: TestContext.Current.CancellationToken);
+        using var target = System.Diagnostics.Process.GetProcessById(active.ProcessId);
+        try
+        {
+            await active.Session.DisposeAsync();
+            await manager.DisposeAsync();
+            Assert.Null(manager.Active);
+            Assert.NotNull(launchHandle);
+            Assert.Throws<InvalidOperationException>(() => launchHandle.WaitForExit(0));
+            Assert.False(target.HasExited);
+        }
+        finally
+        {
+            if (!target.HasExited) target.Kill();
+            await active.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task Launch_DebugTarget_StateAdvancesThroughRunning()
     {
         Assert.True(File.Exists(TestTarget.DebugTargetExe));

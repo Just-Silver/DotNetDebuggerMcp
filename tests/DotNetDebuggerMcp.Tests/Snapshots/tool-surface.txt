@@ -445,7 +445,7 @@
   },
   {
     "name": "debug_session",
-    "description": "调试会话收尾（action 必填）：disconnect=断开调试、目标继续独立运行 / terminate=强制结束目标进程（默认退出码 0）/ reset=强制释放会话但不杀目标（用于 disconnect 失败或会话状态不一致时收口）。",
+    "description": "调试会话收尾（action 必填）：disconnect=断开调试、目标继续独立运行 / terminate=强制结束目标进程（默认退出码 0）/ reset=撤销会话并尝试断开，不杀目标。reset 后书签已移除，若释放未确认，须核对原目标状态，不可据无会话推断断开成功。",
     "inputSchema": {
       "type": "object",
       "properties": {

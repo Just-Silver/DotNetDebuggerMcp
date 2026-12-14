@@ -127,7 +127,7 @@ public static class DebugSessionTool
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>中文结果提示。</returns>
     [McpServerTool]
-    [Description("调试会话收尾（action 必填）：disconnect=断开调试、目标继续独立运行 / terminate=强制结束目标进程（默认退出码 0）/ reset=强制释放会话但不杀目标（用于 disconnect 失败或会话状态不一致时收口）。")]
+    [Description("调试会话收尾（action 必填）：disconnect=断开调试、目标继续独立运行 / terminate=强制结束目标进程（默认退出码 0）/ reset=撤销会话并尝试断开，不杀目标。reset 后书签已移除，若释放未确认，须核对原目标状态，不可据无会话推断断开成功。")]
     public static async Task<string> DebugSession(
         [Description("操作类型：disconnect / terminate / reset（必填）。")] string action,
         [Description("目标进程退出码（仅 terminate，默认 0）。")] int exitCode = 0,
