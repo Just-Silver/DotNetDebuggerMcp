@@ -57,11 +57,13 @@
 - 已注入应用的 `ui_find` 快照按 `InstanceId` 键控并带帧号；后续带筛选的 `ui_find` 会替换快照，旧 `index`/`frameId` 被明确拒绝，而不是静默套用到新快照。
 - 文档：新增运行时 Agent 设计 spec/实施计划；D35 将 UI 自动化与截图收敛为 Agent-only；RDP Child Session 路线按 D34 正式废弃（历史调研保留并标注）。
 
-## [2.5.1] - 2026-10-26
-
 ### Fixed
 
 - 单次反编译结果超过共享缓存预算时仍可分页读取，不再挤走其他缓存。Windows 上替换同长度程序集并保留最后写入时间时，缓存也会核对文件变更时间。
+
+## [2.5.1] - 2026-10-26
+
+### Fixed
 
 - **`ui_*` 失败不再丢失错误码（误诊根因）**：FlaUI 的 UIA 异常（`ElementNotEnabledException` 等）`Message` 恒为空串，真正的成因只在 `InnerException.HResult`。旧实现只取 `ex.Message`，于是禁用控件上的写值/聚焦失败表现为「`SetValue 调用失败：`」——冒号后面什么都没有，无法归因。现在按 HRESULT 译成可操作中文（禁用 / 元素已失效 / 无点击点 / provider 不支持 / 未实现 / 权限不足 等），并附异常类型与错误码。
 - **失败引导按成因分流**：此前所有 pattern 调用失败都被追加同一句「若为目标后台/不可见…用 ui_get what=offscreen 确认」，对禁用控件属误导（实测 offscreen 恒为 false）。现在禁用控件引导去确认 `enabled` 并说明常见前置，元素失效引导重新 `ui_find`，provider 未实现引导换驱动路径；仅成因无法识别时才退回原「后台/不可见」提示。

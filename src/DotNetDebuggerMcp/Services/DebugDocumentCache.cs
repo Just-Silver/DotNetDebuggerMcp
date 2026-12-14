@@ -5,7 +5,7 @@ namespace DotNetDebuggerMcp.Services;
 
 /// <summary>
 /// 停点上下文用的反编译文档缓存（P4）：按 模块路径+文件指纹+类型全名 缓存 DocumentService 产物，
-/// 避免每次 debug_wait 重复反编译同一类型。键带文件版本证据（最后修改时间+大小）：同路径模块重建后旧文档失配、
+/// 避免每次 debug_wait 重复反编译同一类型。与反编译结果缓存共用文件指纹，同路径模块重建后旧文档失配、
 /// 回源取新版本，跨会话复用同版本 DLL 的文档亦正确。超容量整体清空（简单诚实）。线程安全（debug 工具可能并发调用）。
 /// </summary>
 internal sealed class DebugDocumentCache
