@@ -18,9 +18,9 @@ namespace DotNetDebuggerMcp.Tools.Debugger;
 public static class DebugSessionTool
 {
     /// <summary>
-    /// 启动并附加一个 .NET 进程进行调试（异步返回，不等停点）。返回会话 id 与实际生效工作目录；
-    /// 进程冻结在 Main 前的初始同步点（P9 蹲守 CLR 启动），agent 从容设断点（未加载模块 pending）
-    /// 后 debug_continue——目标无需任何启动配合。实时状态经 debug_wait 查询。
+    /// 启动并附加一个 .NET 进程进行调试（返回时已附加；可解析入口的目标已运行到 Main 入口点首指令前停住）。
+    /// 返回会话 id 与实际生效工作目录；agent 设断点后 debug_continue——目标无需任何启动配合。
+    /// 入口不可解析的目标回退为附加后冻结于启动期。实时状态经 debug_wait 查询。
     /// </summary>
     /// <param name="commandLine">目标可执行文件路径（可含参数，空格分隔），相对当前工作目录（必填）。</param>
     /// <param name="timeoutSeconds">等待目标 CLR 启动的秒数上限，默认 30。</param>
@@ -30,10 +30,10 @@ public static class DebugSessionTool
     /// <param name="cancellationToken">取消令牌（MCP 客户端取消调用时由框架注入）。</param>
     /// <returns>中文结果提示（会话 id、实际工作目录与初始冻结说明）或错误提示。</returns>
     [McpServerTool]
-    [Description("启动并附加一个 .NET 进程进行调试（异步返回，不等停点）。进程冻结在 Main 前的初始同步点——**冻结期间即可直接读栈**（debug_frame 缺省列全部线程），任意 .NET 程序无需启动配合即可从第一行业务代码前调试：设断点（未加载模块自动登记待绑定）后 debug_continue。返回会话 id、实际生效工作目录，进程已冻结在 Main 前（实时状态经 debug_wait 查询）；命中断点后用 debug_wait/debug_frame 查询。agent=true 时额外请求 Startup Hook 自动接入运行时 UI Agent（默认 false=纯 CLR 调试不变；不等待 Agent Ready，Hook 预检失败只附诊断，不影响启动/调试）。")]
+    [Description("启动并附加一个 .NET 进程进行调试。可解析入口的目标已运行到 Main 入口点首指令前停住——冻结期间即可直接读栈，任意 .NET 程序无需启动配合即可从第一行业务代码前调试：设断点后 debug_continue（返回 pending 的断点须等模块加载绑定，用 debug_breakpoint(action=list) 核对后再继续）。返回会话 id、实际生效工作目录。入口不可解析的目标回退为附加后冻结于启动期。命中断点后用 debug_wait/debug_frame 查询。agent=true 时额外请求 Startup Hook 自动接入运行时 UI Agent（默认 false=纯 CLR 调试不变；不等待 Agent Ready，Hook 预检失败只附诊断，不影响启动/调试）。")]
     public static async Task<string> DebugLaunch(
         [Description("目标可执行文件路径（可含参数，如 DebugTarget.exe 3 8；支持带引号路径与 dotnet <dll>），相对当前工作目录（必填）。")] string commandLine,
-        [Description("等待目标 CLR 启动的秒数上限，默认 30。")] int timeoutSeconds = 30,
+        [Description("启动总时限秒数上限（挂起创建、CLR 启动、附加与入口停顿共用），默认 30。")] int timeoutSeconds = 30,
         [Description("目标进程工作目录（默认空=目标 exe/dll 所在目录——对齐手动启动，目标产物写自己目录）。可显式传目录覆盖（如 Web 应用传其 bin 或 publish 目录）。")] string workingDirectory = "",
         [Description("附加环境变量，KEY=VALUE 多行或分号分隔（默认空=继承 server 环境）。DOTNET_STARTUP_HOOKS 路径列表须单独一行，保留列表内分号。")] string environment = "",
         [Description("是否同时请求 Startup Hook 自动接入运行时 UI Agent（默认 false=纯 CLR 调试保持不变）。需目标 .NET 8+；预检失败只返回诊断，目标仍正常启动/调试。")] bool agent = false,
@@ -62,7 +62,9 @@ public static class DebugSessionTool
                 ct: cancellationToken);
             DebugSessionService.Manager.Actions.Log("debug_launch", commandLine, "ok");
             var text = $"已启动并附加调试会话。目标 pid={active.ProcessId}：{commandLine}。会话 id={active.Session.SessionId}。工作目录：{active.WorkingDirectory}。" +
-                       "进程已冻结在 Main 前（状态 Attaching/Stopped 视事件追赶而定）；用 debug_breakpoint(action=set) 下断点（未加载模块自动待绑定）后 debug_continue 运行。";
+                       (active.InitialEntryStopSerial != 0
+                           ? "进程已停在 Main 入口点首指令前；用 debug_breakpoint(action=set) 下断点后 debug_continue 运行（返回待绑定的断点须等模块加载绑定）。"
+                           : "进程已冻结在启动期（入口点不可解析的回退状态）；用 debug_breakpoint(action=set) 下断点后 debug_continue 运行。");
             return injection is null ? text : text + Environment.NewLine + injection.Describe("目标仍按纯调试启动。");
         }
         catch (Exception ex)
@@ -78,7 +80,7 @@ public static class DebugSessionTool
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>中文结果提示或错误提示。</returns>
     [McpServerTool]
-    [Description("附加到已运行的 .NET 进程进行调试。返回目标 pid、会话 id 与初始状态。进程冻结在附加时刻的执行点，冻结期间即可直接读栈（debug_frame 缺省列全部线程）。可设断点后 debug_continue 运行至停点。若已有活动会话会拒绝（请先 debug_session(action=disconnect)）。")]
+    [Description("附加到已运行的 .NET 进程进行调试（不运行到入口点，直接冻结在附加时刻的执行点）。返回目标 pid、会话 id 与初始状态；冻结期间即可直接读栈（debug_frame 缺省列全部线程）。可设断点后 debug_continue 运行至停点（返回待绑定的断点须等模块加载绑定）。若已有活动会话会拒绝（请先 debug_session(action=disconnect)）。")]
     public static async Task<string> DebugAttach(
         [Description("目标进程 id（必填）。")] int processId,
         CancellationToken cancellationToken = default)
@@ -287,6 +289,10 @@ public static class DebugSessionTool
         // 初始冻结态（attach/launch 后、尚未 continue）：进程已停住全局、栈可直接读——不必先 debug_continue
         if (DebugInspectTool.IsFrozenReadableState(buffer.CurrentState))
             lines.Add("进程处于初始冻结态（非运行中）——可直接读栈（debug_frame 缺省列全部线程）；debug_continue 后运行至断点停下。");
+        // launch 运行到入口的初始停顿：状态为 Stopped 且停点序号与入口停点一致（入口断点已摘除）——同属初始冻结可读。
+        else if (buffer.CurrentState == DotNetDebugger.Engine.Models.DebugSessionState.Stopped
+                 && DebugInspectTool.IsInitialEntryStop(active))
+            lines.Add("进程已停在入口点（初始冻结于 Main 前）——可直接读栈；设断点后 debug_continue 运行至断点停下。");
         DebugSessionService.Manager.Actions.Log("debug_state", "", string.Join("; ", lines));
         return string.Join(Environment.NewLine, lines);
     }

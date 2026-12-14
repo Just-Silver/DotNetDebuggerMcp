@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using DotNetDebugger.Engine.Models;
 using Xunit;
 
@@ -137,6 +139,110 @@ public sealed class LaunchLifecycleTests
         finally
         {
             await manager.CloseAsync(TestContext.Current.CancellationToken);
+        }
+    }
+
+    /// <summary>无参数短目标（delay=0）：启动返回时目标必须仍冻结在 Main 前（无输出、未退出），
+    /// 随后设置的 Work 断点必须命中——证明附加完成于运行时放行之前、且模块绑定生效。</summary>
+    [Fact]
+    public async Task LaunchAndAttach_NoArgsShortTarget_FrozenAtReturn_ThenFirstWorkBreakpointHits()
+    {
+        var token = ReadMethodToken(Path.ChangeExtension(TestTarget.DebugTargetExe, ".dll"), "Work");
+        Assert.NotEqual(0, token);
+        for (var i = 0; i < 8; i++)
+        {
+            await using var manager = new DebugSessionManager();
+            var active = await manager.LaunchAndAttachAsync(TestTarget.DebugTargetExe,
+                timeoutSeconds: 20, ct: TestContext.Current.CancellationToken);
+            try
+            {
+                using (var probe = Process.GetProcessById(active.ProcessId))
+                    Assert.False(probe.HasExited, $"第 {i + 1} 轮：启动返回时目标已退出，首次执行窗口丢失。");
+                Assert.DoesNotContain(active.Output!.Tail(50), l => l.Text.Contains("[DebugTarget] start"));
+                var breakpoint = await active.Session.SetBreakpointAsync("DebugTarget.dll", token, 0,
+                    ct: TestContext.Current.CancellationToken);
+                await active.Session.ContinueAsync(TestContext.Current.CancellationToken);
+                var stop = await active.Buffer.WaitForStopAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
+                Assert.NotNull(stop);
+                Assert.Equal(breakpoint.Id, stop!.BreakpointId);
+                var modules = await active.Session.GetModulesAsync(TestContext.Current.CancellationToken);
+                Assert.Contains(modules, m => string.Equals(m.Name, "DebugTarget.dll", StringComparison.OrdinalIgnoreCase));
+            }
+            finally
+            {
+                await manager.TerminateAsync(0, TestContext.Current.CancellationToken);
+            }
+        }
+    }
+
+    private static int ReadMethodToken(string dllPath, string methodName)
+    {
+        using var fs = File.OpenRead(dllPath);
+        using var pe = new System.Reflection.PortableExecutable.PEReader(fs);
+        var mr = pe.GetMetadataReader();
+        foreach (var th in mr.TypeDefinitions)
+        {
+            var td = mr.GetTypeDefinition(th);
+            foreach (var mh in td.GetMethods())
+            {
+                if (mr.GetString(mr.GetMethodDefinition(mh).Name) == methodName)
+                    return System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(mh);
+            }
+        }
+        return 0;
+    }
+
+    /// <summary>启动/入口窗口内取消：失败只释放本次引擎会话，不发布半成品会话，后续 launch 仍可成功。</summary>
+    [Fact]
+    public async Task LaunchAndAttach_CancelDuringStartup_LeavesNoSession_ThenNextLaunchSucceeds()
+    {
+        await using var manager = new DebugSessionManager();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            manager.LaunchAndAttachAsync(TestTarget.DebugTargetExe, null, _ => cts.Cancel(), ct: cts.Token));
+        Assert.Null(manager.Active);
+
+        long? publishedStop = null;
+        manager.ActiveSessionChanged += session => publishedStop = session?.InitialEntryStopSerial;
+        var active = await manager.LaunchAndAttachAsync($"{TestTarget.DebugTargetExe} 1 0",
+            ct: TestContext.Current.CancellationToken);
+        Assert.Same(manager.Active, active);
+        Assert.NotEqual(0, active.InitialEntryStopSerial);
+        Assert.Equal(active.InitialEntryStopSerial, publishedStop);
+        await manager.CloseAsync(TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>顺序替换：第二次 launch 激活后成为唯一活动会话且可继续执行，第一次会话被后台断开释放（不影响新会话）。</summary>
+    [Fact]
+    public async Task LaunchAndAttach_SecondLaunchReplacesFirst_NewSessionStaysActive()
+    {
+        await using var manager = new DebugSessionManager();
+        var first = await manager.LaunchAndAttachAsync($"{TestTarget.DebugTargetExe} sleep 10",
+            ct: TestContext.Current.CancellationToken);
+        var firstPid = first.ProcessId;
+        try
+        {
+            var second = await manager.LaunchAndAttachAsync($"{TestTarget.DebugTargetExe} 1 0",
+                ct: TestContext.Current.CancellationToken);
+            Assert.Same(second, manager.Active);
+            await second.Session.ContinueAsync(TestContext.Current.CancellationToken);
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (DateTime.UtcNow < deadline && second.ExitCode is null
+                   && second.Buffer.CurrentState != DebugSessionState.Exited)
+                await Task.Delay(50, TestContext.Current.CancellationToken);
+            Assert.True(second.ExitCode == 0 || second.Buffer.CurrentState == DebugSessionState.Exited);
+            Assert.Same(second, manager.Active);
+            await manager.CloseAsync(TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            try
+            {
+                using var probe = Process.GetProcessById(firstPid);
+                if (!probe.HasExited) probe.Kill();
+            }
+            catch { }
         }
     }
 

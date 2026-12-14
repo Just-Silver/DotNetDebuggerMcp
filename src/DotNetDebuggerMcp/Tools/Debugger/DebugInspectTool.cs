@@ -304,6 +304,13 @@ public static class DebugInspectTool
             error = "进程未停在断点/异常（当前非 Stopped 状态）。先 debug_continue 运行至断点停下，再读栈/变量。";
             return false;
         }
+        if (IsInitialEntryStop(active))
+        {
+            // launch 的入口停顿是内部同步点（非用户停点）：栈顶帧是 Main 入口而非业务现场，
+            // 求值/读值/写值须等用户断点命中后才有意义，与旧「初始同步点非停点」契约一致。
+            error = "进程未停在断点/异常（launch 初始停在入口点、尚未命中业务停点）。先 debug_continue 运行至断点停下，再读栈/变量。";
+            return false;
+        }
         error = null;
         return true;
     }
@@ -339,4 +346,10 @@ public static class DebugInspectTool
     /// </summary>
     internal static bool IsFrozenReadableState(DebugSessionState state)
         => state is DebugSessionState.None or DebugSessionState.Attaching or DebugSessionState.Launching;
+
+    /// <summary>当前停点是否为 launch 运行到入口的初始停顿（序号与会话记录一致、断点已摘除）：
+    /// 与用户业务断点停点区分，供「可读栈但不可求值/写值」与初始冻结注释共用。</summary>
+    internal static bool IsInitialEntryStop(DotNetDebugger.Session.ActiveDebugSession active)
+        => active.InitialEntryStopSerial != 0
+           && active.Buffer.LastStop?.StopSerial == active.InitialEntryStopSerial;
 }

@@ -3,8 +3,9 @@ using ClrDebug;
 
 namespace DotNetDebugger.Engine.Engine;
 
-/// <summary>结果：引导产物（CorDebug + 目标进程信息）。</summary>
-public sealed record BootstrapResult(CorDebug CorDebug, int ProcessId);
+/// <summary>结果：引导产物（CorDebug + 目标进程信息）。Process 为 DebugActiveProcess 直接返回的进程对象
+/// （无则 null）：门控启动下 CreateProcess 回调要到运行时放行后才投递，引导方直接采用返回值可免去等回调的轮询。</summary>
+public sealed record BootstrapResult(CorDebug CorDebug, int ProcessId, CorDebugProcess? Process = null);
 
 /// <summary>
 /// 手动引导序列（research/06 §7 Manual 模式 + spike 实测）：
@@ -29,8 +30,8 @@ public static class CorDebugBootstrap
                 CorDebugInterfaceVersion.CorDebugVersion_4_0, version);
             corDebug.Initialize();
             corDebug.SetManagedHandler(handler);
-            corDebug.DebugActiveProcess(pid, win32Attach: false);
-            return new BootstrapResult(corDebug, pid);
+            var process = corDebug.DebugActiveProcess(pid, win32Attach: false);
+            return new BootstrapResult(corDebug, pid, process);
         }
         finally
         {
@@ -62,12 +63,12 @@ public static class CorDebugBootstrap
                 CorDebugInterfaceVersion.CorDebugVersion_4_0, version);
             corDebug.Initialize();
             corDebug.SetManagedHandler(handler);
-            corDebug.DebugActiveProcess(proc.ProcessId, win32Attach: false);
+            var process = corDebug.DebugActiveProcess(proc.ProcessId, win32Attach: false);
             dbgshim.CloseCLREnumeration(clrs);
 
             // 放行 CLR 继续启动（coreclr 已加载完成；此处可在设早期断点后再 SetEvent）
             NativeMethods.SetEvent(clr.Handle);
-            return new BootstrapResult(corDebug, proc.ProcessId);
+            return new BootstrapResult(corDebug, proc.ProcessId, process);
         }
         finally
         {

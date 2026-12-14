@@ -26,7 +26,7 @@ internal static class HandshakeText
     private const string UseDebug =
         "- **当需要弄清程序运行期行为（为何抛异常、某条件分支是否执行、变量当前值、调用路径）时**，使用动态调试：反编译定位目标方法取 token → 下断点 → 运行至命中 → 观察调用栈与变量 → 单步；想省去反复设断点可直接 debug_run_to 运行到目标位置。\n" +
         "- 异常断点 `debug_exceptions(action=set)` 会在匹配的 first-chance 异常处暂停目标；`action=observe` 显式启用有界异常阶段观察，不暂停进程，`status` 查询当前配置和已捕获事件。日志中的异常文本不等同于 CLR 异常事件。\n" +
-        "- debug_launch 传 commandLine，debug_attach 传 processId。用 debug_wait 核对会话状态，取消只结束等待。debug_session 传 action 收尾。debug_set 仅写入原停点。若提示未执行，先重新确认停点和目标。若为 OutcomeUnknown，先核对原会话、停点和实际值，勿直接重试。\n" +
+        "- debug_launch 传 commandLine，debug_attach 传 processId。用 debug_wait 核对会话状态，取消只结束等待。debug_session 传 action 收尾。debug_set 仅写入原停点。若提示未执行，先重新确认停点和目标。若为 OutcomeUnknown，先核对原会话、停点和实际值，勿直接重试。debug_launch 对可解析入口的目标会先运行到 Main 入口点停住再返回；入口停顿失败时启动整体失败（不返回半成品会话）。\n" +
         "- **当需要验证某个运行期假设（强制走某分支 / 置空 / 换引用）时**，停点后用 debug_set 改写现场变量或字段再继续；取表达式值用 debug_evaluate、下钻对象结构用 debug_object、复盘整段经过用 debug_timeline。\n";
     private const string UseDebugAgentIntegration =
         "- **需要在调试目标上同时自动接入运行时 UI Agent 时**，debug_launch 传 agent=true（默认 false=纯调试）；Hook 预检失败只附诊断，不影响启动与调试。\n";
@@ -62,7 +62,7 @@ internal static class HandshakeText
     private const string ConventionDebug =
         "动态调试控制类工具异步返回（带默认超时），进程停点信息用查询类工具（`debug_wait`/`debug_frame`）获取。";
     private const string ConventionDebugFrozen =
-        "attach/launch 后进程即冻结，可直接读栈。";
+        "attach 后进程冻结在附加执行点、launch 可解析入口的目标停在 Main 入口点首指令前，均可直接读栈；入口不可解析时 launch 回退为冻结于启动期。";
 
     /// <summary>UI 段中「可独立用 debug_attach 调试 CLR」的补充句。</summary>
     private const string UseUiDebugIndependent = "可独立用 debug_attach 调试 CLR；进程暂停时不会自动 debug_continue。";

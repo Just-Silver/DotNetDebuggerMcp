@@ -122,7 +122,7 @@
   },
   {
     "name": "debug_attach",
-    "description": "附加到已运行的 .NET 进程进行调试。返回目标 pid、会话 id 与初始状态。进程冻结在附加时刻的执行点，冻结期间即可直接读栈（debug_frame 缺省列全部线程）。可设断点后 debug_continue 运行至停点。若已有活动会话会拒绝（请先 debug_session(action=disconnect)）。",
+    "description": "附加到已运行的 .NET 进程进行调试（不运行到入口点，直接冻结在附加时刻的执行点）。返回目标 pid、会话 id 与初始状态；冻结期间即可直接读栈（debug_frame 缺省列全部线程）。可设断点后 debug_continue 运行至停点（返回待绑定的断点须等模块加载绑定）。若已有活动会话会拒绝（请先 debug_session(action=disconnect)）。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -289,7 +289,7 @@
   },
   {
     "name": "debug_launch",
-    "description": "启动并附加一个 .NET 进程进行调试（异步返回，不等停点）。进程冻结在 Main 前的初始同步点——**冻结期间即可直接读栈**（debug_frame 缺省列全部线程），任意 .NET 程序无需启动配合即可从第一行业务代码前调试：设断点（未加载模块自动登记待绑定）后 debug_continue。返回会话 id、实际生效工作目录，进程已冻结在 Main 前（实时状态经 debug_wait 查询）；命中断点后用 debug_wait/debug_frame 查询。agent=true 时额外请求 Startup Hook 自动接入运行时 UI Agent（默认 false=纯 CLR 调试不变；不等待 Agent Ready，Hook 预检失败只附诊断，不影响启动/调试）。",
+    "description": "启动并附加一个 .NET 进程进行调试。可解析入口的目标已运行到 Main 入口点首指令前停住——冻结期间即可直接读栈，任意 .NET 程序无需启动配合即可从第一行业务代码前调试：设断点后 debug_continue（返回 pending 的断点须等模块加载绑定，用 debug_breakpoint(action=list) 核对后再继续）。返回会话 id、实际生效工作目录。入口不可解析的目标回退为附加后冻结于启动期。命中断点后用 debug_wait/debug_frame 查询。agent=true 时额外请求 Startup Hook 自动接入运行时 UI Agent（默认 false=纯 CLR 调试不变；不等待 Agent Ready，Hook 预检失败只附诊断，不影响启动/调试）。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -298,7 +298,7 @@
           "type": "string"
         },
         "timeoutSeconds": {
-          "description": "等待目标 CLR 启动的秒数上限，默认 30。",
+          "description": "启动总时限秒数上限（挂起创建、CLR 启动、附加与入口停顿共用），默认 30。",
           "type": "integer",
           "default": 30
         },

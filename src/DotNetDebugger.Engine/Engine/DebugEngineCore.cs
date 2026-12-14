@@ -264,6 +264,13 @@ public sealed class DebugEngineCore : IAsyncDisposable
     /// <summary>内部：CreateProcess 回调时记录进程对象（供 Continue/读线程用）。</summary>
     internal void SetProcess(CorDebugProcess process)
     {
+        // 同一原生指针经 GetOrCreateObjectForComInstance 返回同一 RCW 实例：重复记录是同实例覆盖，
+        // 不产生新引用；已包装的 Raw 不得手动 Release（会破坏包装层引用平衡），自然回收交给 RCW 策略。
+        if (ReferenceEquals(_process, process))
+        {
+            try { _processId = process.Id; } catch { /* 对象已退出：保留引导期记录 */ }
+            return;
+        }
         _process = process;
         try { _processId = process.Id; } catch { /* 对象已退出：保留引导期记录 */ }
     }
@@ -279,6 +286,8 @@ public sealed class DebugEngineCore : IAsyncDisposable
         var result = bootstrap(_dbgshim);
         _corDebug = result.CorDebug;
         _processId = result.ProcessId;
+        // 直接返回的进程对象优先采用（门控启动下 CreateProcess 回调迟到）。
+        if (result.Process is not null) SetProcess(result.Process);
         // 泵尚未启动：先同步处理已入队事件直到 _process 就绪（CreateProcess 回调）——最多等 3s
         var procDeadline = DateTime.UtcNow.AddSeconds(3);
         while (_process is null && DateTime.UtcNow < procDeadline)

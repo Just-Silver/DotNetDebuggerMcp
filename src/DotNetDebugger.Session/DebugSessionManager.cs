@@ -1,3 +1,4 @@
+using System.Reflection.PortableExecutable;
 using ClrDebug;
 using DotNetDebugger.Engine.Engine;
 using DotNetDebugger.Engine.Models;
@@ -47,6 +48,9 @@ public sealed class ActiveDebugSession : IAsyncDisposable
     /// <summary>launch 启动的目标进程句柄（会话释放时 Dispose 停止输出读取；不杀进程，目标继续独立运行）。</summary>
     private readonly System.Diagnostics.Process? _process;
 
+    /// <summary>挂起启动的管道读端所有权（会话释放时 Dispose，与 <see cref="_process"/> 同生命周期）。</summary>
+    private readonly IDisposable? _launchResources;
+
     /// <summary>目标进程 pid（launch=自起进程 Id；attach=入参 pid）。供宿主显示「目标 pid」。</summary>
     public int ProcessId { get; }
 
@@ -65,15 +69,21 @@ public sealed class ActiveDebugSession : IAsyncDisposable
     /// </summary>
     public string? ApplicationName { get; }
 
+    /// <summary>启动到入口阶段的停点序号（0=未停在入口/回退旧语义）：与 <see cref="Models.StopContext.StopSerial"/>
+    /// 同值，供宿主识别「初始停在 Main 入口」停点（该入口断点已摘除，不能再以断点表成员判定）。</summary>
+    public long InitialEntryStopSerial { get; internal init; }
+
     internal ActiveDebugSession(DebugSession session, SessionEventBuffer buffer, AgentActionLog actions,
         ProcessOutputCapture? output = null, System.Diagnostics.Process? process = null, int processId = 0,
-        string? workingDirectory = null, bool isAttach = false, string? applicationName = null)
+        string? workingDirectory = null, bool isAttach = false, string? applicationName = null,
+        IDisposable? launchResources = null)
     {
         Session = session;
         Buffer = buffer;
         Actions = actions;
         Output = output;
         _process = process;
+        _launchResources = launchResources;
         ProcessId = processId > 0 ? processId : (process?.Id ?? 0);
         WorkingDirectory = workingDirectory;
         IsAttach = isAttach;
@@ -85,6 +95,7 @@ public sealed class ActiveDebugSession : IAsyncDisposable
         await Buffer.DisposeAsync();
         await Session.DisposeAsync();
         _process?.Dispose();
+        _launchResources?.Dispose();
     }
 
     /// <summary>是否 launch 启动的会话（持有 OS 进程句柄 → 可绕过 ICorDebug 直接终止）。</summary>
@@ -163,8 +174,9 @@ public sealed class DebugSessionManager : IAsyncDisposable
     }
 
     /// <summary>
-    /// v1 启动并附加：内部启动目标进程（重定向并捕获输出），蹲守 CLR 启动（RegisterForRuntimeStartup，
-    /// 回调时机=运行时初始化完成、Main 执行前）后立即 attach——进程停在 Main 前的初始同步点。
+    /// v1 启动并附加：以 CREATE_SUSPENDED 启动目标进程（管道重定向捕获输出），挂起期间蹲守 CLR 启动
+    /// （RegisterForRuntimeStartup，回调进入后运行时被门控在启动点），门内完成 attach 后才放行——
+    /// 附加结构性地先于 Main 执行，进程停在 Main 前的初始同步点。
     /// 目标**无需自带启动延迟**（P9 以蹲守替换旧「固定等 1s」延迟窗口）；attach 后 agent 从容设断点
     /// （模块未加载登记 pending，加载后自动绑定）再 continue。
     /// workingDirectory：目标进程工作目录（默认空=目标 exe/dll 所在目录，对齐手动启动——目标产物写自己目录、
@@ -188,109 +200,170 @@ public sealed class DebugSessionManager : IAsyncDisposable
     {
         // 已取消的请求不创建目标进程：否则只能留下无主进程（与「取消失败保留操作事实」一致，先于副作用返回）。
         ct.ThrowIfCancellationRequested();
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(timeoutSeconds);
         var plan = CreateLaunchPlan(commandLine, workingDirectory, environment);
+        var entryPoint = TryResolveEntryPoint(plan);
         var psi = plan.StartInfo;
         configureStartInfo?.Invoke(psi);
-        var process = System.Diagnostics.Process.Start(psi)
-            ?? throw new InvalidOperationException($"无法启动目标进程：{plan.ExecutablePath}");
+        // 挂起创建：主线程冻结期间完成管道与蹲守注册，注册前目标无法运行。
+        var starter = SuspendedProcessLaunch.Start(psi);
+        var process = starter.Process;
 
         var output = new ProcessOutputCapture();
-        // 启动过程的资源所有权：成功 Activate 后交给 ActiveDebugSession（会话释放时 Dispose）；
-        // 任何提前失败（等待超时/取消/注册或排空异常/attach 失败）都必须在此释放进程句柄。
         var transferred = false;
         DbgShim? shim = null;
         var unregisterToken = IntPtr.Zero;
+        SessionEventBuffer? entryBuffer = null;
+        DebugSession? engineSession = null;
         try
         {
-            plan.CloseStandardInput(process);
             onProcessStarted?.Invoke(process);
 
-            // 捕获目标输出到环形缓冲（供 debug_output / debug_wait 附带返回），同时保持续读排空防管道阻塞。
-            // 目标实时退出也在这里成为等待信号：CLR 启动前退出立即失败，不再拖到截止才诊断。
-            var exited = CaptureOutputAndExit(process, output);
+            var exited = CaptureOutputAndExit(starter, output);
             var registration = RegisterRuntimeStartup(process, plan, output);
             shim = registration.Shim;
             unregisterToken = registration.UnregisterToken;
+            DebugBreakpoint? entryBreakpoint = null;
+            long initialEntryStopSerial = 0;
             try
             {
+                starter.ResumeMainThread();
                 await WaitForRuntimeStartedAsync(registration.RuntimeStarted, exited, process, plan, output,
-                    timeoutSeconds, ct).ConfigureAwait(false);
+                    deadline, ct).ConfigureAwait(false);
+                engineSession = await DebugSession.AttachAsync(process.Id, ExpressionConditionEvaluator.Instance,
+                    ct: ct, sourceLineResolver: SourceLineBreakpointResolver.Instance).ConfigureAwait(false);
+                if (entryPoint is { } entry)
+                {
+                    entryBuffer = new SessionEventBuffer();
+                    entryBuffer.Start(engineSession);
+                    entryBreakpoint = await engineSession.SetBreakpointAsync(entry.ModuleName, entry.Token, 0, ct: ct).ConfigureAwait(false);
+                }
             }
             finally
             {
-                // 成功/超时/取消/退出都必须注销蹲守：取消路径原先会漏注销，回调可能触达已释放的进程，
-                // 委托也可能在 dbgshim 仍持有函数指针时被回收（原生回调崩溃）。
-                // 回调已触发后再注销属无害失败，统一吞掉，不覆盖操作结果。
-                TryUnregisterForRuntimeStartup(shim, unregisterToken);
+                // 先放门再注销：原生 Unregister 会等待回调线程结束（门未放时阻塞至原生超时）。
+                registration.Gate.Set();
+                if (TryUnregisterForRuntimeStartup(shim, unregisterToken))
+                    registration.Gate.Dispose();
                 shim = null;
                 GC.KeepAlive(registration.Callback);
             }
 
-            var engineSession = await DebugSession.AttachAsync(process.Id, ExpressionConditionEvaluator.Instance,
-                ct: ct, sourceLineResolver: SourceLineBreakpointResolver.Instance).ConfigureAwait(false);
-
-            // 退出码捕获（2026-09-09 审查修正）：Activate 返回后（目标冻结在 Main 前，进程不可能已退出）注册处理器，
-            // 闭包捕获 active——不在早注册的处理器里经 Manager.Active（会话被替换后会把旧进程退出码写到新会话，竞态且语义错）。
-            // 原 [进程已退出 exitCode=N] 标记逻辑随之下移此处（避免双写重复行）；输出读取排空保持原处。
-            var active = await ActivateAsync(engineSession, $"launch+attach {commandLine}", output, process,
-                workingDirectory: plan.EffectiveWorkingDirectory, applicationName: ApplicationNameOf(plan)).ConfigureAwait(false);
-            transferred = true;
-            process.Exited += (_, _) =>
+            if (entryBreakpoint is not null)
             {
-                try { if (active.ExitCode is null) active.ExitCode = process.ExitCode; } catch { /* 会话已释放忽略 */ }
-                try { output.AppendSystem($"[进程已退出 exitCode={process.ExitCode}]"); } catch { }
-            };
+                try
+                {
+                    await engineSession!.ContinueAsync(ct).ConfigureAwait(false);
+                    initialEntryStopSerial = await WaitForEntryStopAsync(entryBuffer!, entryBreakpoint.Id, exited,
+                        process, plan, output, deadline, ct).ConfigureAwait(false);
+                    await engineSession.RemoveBreakpointAsync(entryBreakpoint.Id, ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // 只释放本次引擎会话，绝不触碰管理器当前活动会话（可能是并发建立的另一实例）。
+                    try { await ShutdownEngineSessionAsync(engineSession).ConfigureAwait(false); } catch { }
+                    engineSession = null;
+                    throw;
+                }
+            }
+
+            var active = entryBuffer is null
+                ? await ActivateAsync(engineSession!, $"launch+attach {commandLine}", output, process,
+                    workingDirectory: plan.EffectiveWorkingDirectory, applicationName: ApplicationNameOf(plan),
+                    launchResources: starter).ConfigureAwait(false)
+                : await ActivateCoreAsync(engineSession!, entryBuffer, $"launch+attach {commandLine}", output, process,
+                    0, plan.EffectiveWorkingDirectory, false, ApplicationNameOf(plan), starter, initialEntryStopSerial).ConfigureAwait(false);
+            entryBuffer = null;
+            transferred = true;
             return active;
+        }
+        catch
+        {
+            // 附加已成功但其后步骤失败：释放本次引擎会话（不经管理器书签），再由 finally 释放进程句柄。
+            if (engineSession is not null && entryBuffer is not null)
+            {
+                try { await ShutdownEngineSessionAsync(engineSession).ConfigureAwait(false); } catch { }
+                engineSession = null;
+            }
+            throw;
         }
         finally
         {
-            // 超时/取消/异常路径不杀目标（与 attach 失败同语义：目标继续独立运行），只释放本进程持有的句柄与输出读取。
-            if (!transferred) process.Dispose();
+            if (entryBuffer is not null)
+            {
+                try { await entryBuffer.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+            if (!transferred)
+            {
+                if (engineSession is not null)
+                {
+                    try { await ShutdownEngineSessionAsync(engineSession).ConfigureAwait(false); } catch { }
+                }
+                starter.Dispose();
+                process.Dispose();
+            }
         }
     }
 
-    /// <summary>接上目标 stdout/stderr 独立排空，并返回「进程已退出」信号（已退出时立即完成）。</summary>
-    private static Task CaptureOutputAndExit(System.Diagnostics.Process process, ProcessOutputCapture output)
+    /// <summary>接上目标 stdout/stderr 独立排空（挂起创建的匿名管道读端），并返回「进程已退出」信号（已退出时立即完成）。</summary>
+    private static Task CaptureOutputAndExit(SuspendedProcessLaunch starter, ProcessOutputCapture output)
     {
-        process.OutputDataReceived += (_, e) => { if (e.Data is not null) output.Append(ProcessOutputStream.Stdout, e.Data); };
-        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) output.Append(ProcessOutputStream.Stderr, e.Data); };
+        var process = starter.Process;
+        _ = CaptureLinesAsync(starter.StandardOutput, ProcessOutputStream.Stdout, output);
+        _ = CaptureLinesAsync(starter.StandardError, ProcessOutputStream.Stderr, output);
 
         var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        // 先订阅再开事件：EnableRaisingEvents 的回调只派发给已存在的订阅者。
+        // 先订阅再开事件。
         process.Exited += (_, _) => exited.TrySetResult(true);
         process.EnableRaisingEvents = true;
-        if (process.HasExited)
-        {
-            exited.TrySetResult(true);
-            return exited.Task;
-        }
-        try
-        {
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-        }
-        catch (InvalidOperationException) when (process.HasExited)
-        {
-            // 竞速：检查后进程才退出。排空已无意义，按已退出处理（诊断走 DescribeEarlyExit）。
-            exited.TrySetResult(true);
-        }
+        if (process.HasExited) exited.TrySetResult(true);
         return exited.Task;
     }
 
-    /// <summary>蹲守 CLR 启动；回调的 <paramref name="hr"/> 是启动结果，非 S_OK 视为失败而非「已启动」。</summary>
+    private static async Task CaptureLinesAsync(StreamReader reader, ProcessOutputStream stream, ProcessOutputCapture output)
+    {
+        try
+        {
+            string? line;
+            while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) is not null)
+                output.Append(stream, line);
+        }
+        catch
+        {
+            // 读端被会话释放处置（进程继续独立运行、输出捕获随会话结束）：排空任务静默终止，与旧 BeginOutputReadLine 的进程级排空同语义。
+        }
+    }
+
+    /// <summary>
+    /// 蹲守 CLR 启动：回调进入后阻塞在门上（dbgshim 在回调返回前不放行运行时 ContinueStartupEvent），
+    /// 调用方在门内完成附加后放门。回调的 <paramref name="hr"/> 是启动结果，非 S_OK 视为失败而非「已启动」。
+    /// </summary>
     private static (DbgShim Shim, IntPtr UnregisterToken, PSTARTUP_CALLBACK Callback,
-        Task<(bool Started, HRESULT Hr)> RuntimeStarted)
+        Task<(bool Started, HRESULT Hr)> RuntimeStarted, ManualResetEventSlim Gate)
         RegisterRuntimeStartup(System.Diagnostics.Process process, LaunchTargetPlan plan, ProcessOutputCapture output)
     {
         var shim = DbgShimLoader.Load();
-        // 结果为值而非异常：超时/取消后包装任务可能无人再 await，避免制造未观察的异常任务。
+        // 结果为值而非异常：超时/取消后无人再 await，避免未观察的异常任务。
         var runtimeStarted = new TaskCompletionSource<(bool Started, HRESULT Hr)>(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        PSTARTUP_CALLBACK onStart = (_, _, hr) => runtimeStarted.TrySetResult((hr == HRESULT.S_OK, hr));
+        var gate = new ManualResetEventSlim(false);
+        PSTARTUP_CALLBACK onStart = (pCordb, _, hr) =>
+        {
+            runtimeStarted.TrySetResult((hr == HRESULT.S_OK, hr));
+            try
+            {
+                if (hr == HRESULT.S_OK) gate.Wait();
+            }
+            finally
+            {
+                // 成功路径的 pCordb 所有权归回调，本实现不使用它（Engine 另建 ICorDebug），必须在此释放。
+                if (pCordb != IntPtr.Zero) _ = System.Runtime.InteropServices.Marshal.Release(pCordb);
+            }
+        };
         try
         {
             // 回调由 dbgshim 在原生侧持有函数指针：委托必须活到注销（返回给调用方保持引用，见 GC.KeepAlive）。
-            return (shim, shim.RegisterForRuntimeStartup(process.Id, onStart), onStart, runtimeStarted.Task);
+            return (shim, shim.RegisterForRuntimeStartup(process.Id, onStart), onStart, runtimeStarted.Task, gate);
         }
         catch (Exception ex) when (process.HasExited)
         {
@@ -298,10 +371,11 @@ public sealed class DebugSessionManager : IAsyncDisposable
         }
     }
 
-    private static void TryUnregisterForRuntimeStartup(DbgShim? shim, IntPtr token)
+    private static bool TryUnregisterForRuntimeStartup(DbgShim? shim, IntPtr token)
     {
-        if (shim is null || token == IntPtr.Zero) return;
-        try { shim.TryUnregisterForRuntimeStartup(token); } catch { /* 已触发/已退出：忽略 */ }
+        if (shim is null || token == IntPtr.Zero) return false;
+        try { return shim.TryUnregisterForRuntimeStartup(token) == HRESULT.S_OK; }
+        catch { return false; }
     }
 
     /// <summary>
@@ -310,18 +384,17 @@ public sealed class DebugSessionManager : IAsyncDisposable
     /// </summary>
     private static async Task WaitForRuntimeStartedAsync(Task<(bool Started, HRESULT Hr)> runtimeStarted, Task exited,
         System.Diagnostics.Process process, LaunchTargetPlan plan, ProcessOutputCapture output,
-        int timeoutSeconds, CancellationToken ct)
+        DateTimeOffset deadline, CancellationToken ct)
     {
         Task completed;
         try
         {
             completed = await Task.WhenAny(runtimeStarted, exited)
-                .WaitAsync(TimeSpan.FromSeconds(timeoutSeconds), ct).ConfigureAwait(false);
+                .WaitAsync(Remaining(deadline), ct).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            // WaitAsync 自带英文提示：保留原有面向 agent 的中文截止事实。
-            throw new TimeoutException($"等待目标进程 CLR 启动超时（{timeoutSeconds}s，pid={process.Id}）。");
+            throw new TimeoutException($"等待目标进程 CLR 启动超时（pid={process.Id}）。");
         }
         if (ReferenceEquals(completed, exited))
             throw new InvalidOperationException(DescribeEarlyExit(plan, process, output));
@@ -335,6 +408,68 @@ public sealed class DebugSessionManager : IAsyncDisposable
             throw new InvalidOperationException(
                 $"目标进程运行时启动通知失败（HRESULT=0x{unchecked((uint)hr):X8}，pid={process.Id}）。");
         }
+    }
+
+    /// <summary>
+    /// 解析目标托管程序集的入口点（方法 token + 模块文件名）：apphost exe 取同目录同名 dll，
+    /// dotnet &lt;dll&gt; 取目标 dll 本身。无元数据/无入口点/单文件等不可解析情形返回 null——
+    /// 调用方回退为「附加后直接返回」语义（冻结于启动期），不假定运行时结构。
+    /// </summary>
+    private static (string ModuleName, int Token)? TryResolveEntryPoint(LaunchTargetPlan plan)
+    {
+        try
+        {
+            var path = plan.TargetAssemblyPath;
+            if (path is null || !path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            {
+                var candidate = Path.ChangeExtension(plan.ExecutablePath, ".dll");
+                path = File.Exists(candidate) ? candidate : null;
+            }
+            if (path is null || !File.Exists(path)) return null;
+            using var stream = File.OpenRead(path);
+            using var peReader = new PEReader(stream);
+            if (!peReader.HasMetadata) return null;
+            var token = peReader.PEHeaders.CorHeader?.EntryPointTokenOrRelativeVirtualAddress ?? 0;
+            // 入口为方法 token（0x06xxxxxx）才可设 IL 断点；相对虚拟地址形式（原生入口）返回 null 回退。
+            if (token == 0 || (token & 0xFF000000) != 0x06000000) return null;
+            return (Path.GetFileName(path), token);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static TimeSpan Remaining(DateTimeOffset deadline)
+    {
+        var remaining = deadline - DateTimeOffset.UtcNow;
+        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+    }
+
+    private static async Task<long> WaitForEntryStopAsync(SessionEventBuffer buffer, int entryBreakpointId, Task exited,
+        System.Diagnostics.Process process, LaunchTargetPlan plan, ProcessOutputCapture output,
+        DateTimeOffset deadline, CancellationToken ct)
+    {
+        var stopTask = buffer.WaitForStopAsync(Remaining(deadline), ct);
+        var completed = await Task.WhenAny(stopTask, exited).ConfigureAwait(false);
+        if (ReferenceEquals(completed, exited))
+            throw new InvalidOperationException(DescribeEarlyExit(plan, process, output));
+        ct.ThrowIfCancellationRequested();
+        var stop = await stopTask.ConfigureAwait(false);
+        if (stop is null || stop.BreakpointId != entryBreakpointId
+            || buffer.CurrentState != DebugSessionState.Stopped)
+        {
+            throw new InvalidOperationException(
+                $"目标进程未在总时限内停在入口点（状态 {buffer.CurrentState}{(process.HasExited ? $"，{DescribeEarlyExit(plan, process, output)}" : "")}）。");
+        }
+        return stop.StopSerial;
+    }
+
+    private static async Task ShutdownEngineSessionAsync(DebugSession? session)
+    {
+        if (session is null) return;
+        try { await session.DisconnectAsync().ConfigureAwait(false); } catch { }
+        try { await session.DisposeAsync().ConfigureAwait(false); } catch { }
     }
 
     private static string DescribeEarlyExit(LaunchTargetPlan plan, System.Diagnostics.Process process,
@@ -491,12 +626,28 @@ public sealed class DebugSessionManager : IAsyncDisposable
 
     private async Task<ActiveDebugSession> ActivateAsync(DebugSession session, string target,
         ProcessOutputCapture? output = null, System.Diagnostics.Process? process = null, int processId = 0,
-        string? workingDirectory = null, bool isAttach = false, string? applicationName = null)
+        string? workingDirectory = null, bool isAttach = false, string? applicationName = null,
+        IDisposable? launchResources = null)
     {
         var buffer = new SessionEventBuffer();
         buffer.Start(session);
+        return await ActivateCoreAsync(session, buffer, target, output, process, processId, workingDirectory, isAttach, applicationName, launchResources).ConfigureAwait(false);
+    }
+
+    private async Task<ActiveDebugSession> ActivateCoreAsync(DebugSession session, SessionEventBuffer buffer, string target,
+        ProcessOutputCapture? output, System.Diagnostics.Process? process, int processId,
+        string? workingDirectory, bool isAttach, string? applicationName, IDisposable? launchResources, long initialEntryStopSerial = 0)
+    {
         var active = new ActiveDebugSession(session, buffer, Actions, output, process, processId, workingDirectory,
-            isAttach, applicationName);
+            isAttach, applicationName, launchResources) { InitialEntryStopSerial = initialEntryStopSerial };
+        if (process is not null && output is not null)
+        {
+            process.Exited += (_, _) =>
+            {
+                try { active.ExitCode ??= process.ExitCode; } catch { }
+                try { output.AppendSystem($"[进程已退出 exitCode={process.ExitCode}]"); } catch { }
+            };
+        }
 
         ActiveDebugSession? old;
         // 与 Termination/Close/ForceReset 共用生命周期互斥：替换不能被并发的终止/关闭穿插，
