@@ -7,6 +7,46 @@ namespace DotNetDebuggerMcp.Tests;
 public class DecompileCacheTests
 {
     [Fact]
+    public void 超限结果不入缓存且不挤走其他查询的结果()
+    {
+        using var cache = new DecompileCache(maxBytes: 8);
+        var file = typeof(DecompileCacheTests).Assembly.Location;
+        var small = cache.BuildKey(file, "small");
+        var large = cache.BuildKey(file, "large");
+        Assert.True(cache.TryPutCurrent(small, Lines("1234567")));
+        Assert.False(cache.TryPutCurrent(large, Lines("12345678")));
+        Assert.Null(cache.Get(large));
+        Assert.Equal("1234567", Assert.Single(cache.Get(small)!));
+        cache.Put(small, Lines("12345678"));
+        Assert.Null(cache.Get(small));
+        Assert.Equal(0, cache.GetStats().TotalBytes);
+    }
+
+    [Fact]
+    public async Task 同长度文件替换并保留修改时间后不能命中或回写旧结果()
+    {
+        using var cache = new DecompileCache();
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(dir.FullName, "a.dll");
+            var replacement = path + ".new";
+            await File.WriteAllTextAsync(path, "v1");
+            var key = cache.BuildKey(path, "sig");
+            Assert.True(cache.TryPutCurrent(key, Lines("old")));
+            await File.WriteAllTextAsync(replacement, "v2");
+            File.SetLastWriteTimeUtc(replacement, File.GetLastWriteTimeUtc(path));
+            File.Move(replacement, path, overwrite: true);
+            Assert.Null(cache.Get(cache.BuildKey(path, "sig")));
+            Assert.False(cache.TryPutCurrent(key, Lines("stale")));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void Put后Get_命中并返回相同行()
     {
         var cache = new DecompileCache();

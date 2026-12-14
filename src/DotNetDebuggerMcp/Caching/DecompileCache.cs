@@ -7,7 +7,7 @@ namespace DotNetDebuggerMcp.Caching;
 /// 缓存键：程序集绝对路径 + 文件指纹 + 参数签名。dll 更新后指纹变化，旧键自然失配。
 /// </summary>
 /// <param name="AssemblyPath">程序集绝对路径。</param>
-/// <param name="Fingerprint">文件指纹（最后修改时间 + 大小）。</param>
+/// <param name="Fingerprint">文件版本指纹。</param>
 /// <param name="Signature">参数签名（typeName/member/list/languageVersion 组合）。</param>
 public readonly record struct CacheKey(string AssemblyPath, string Fingerprint, string Signature);
 
@@ -42,7 +42,7 @@ public sealed record CacheRecord(List<string> Lines, int Degraded);
 
 /// <summary>
 /// 反编译结果内存缓存（线程安全 LRU，总上限可配置，默认 <see cref="AppConfig.MaxCacheBytes"/>；固定 30 分钟滑动过期 + 5
-/// 分钟定时清理，空闲即回收，MCP 常驻场景下不长期占用）。key = 程序集绝对路径 + 文件指纹（mtime+size）+ 参数签名， 不同参数组合各自独立缓存；程序集更新后指纹变化，同路径同签名的旧条目自动清理。
+/// 分钟定时清理）。键由程序集绝对路径、文件指纹及参数签名组成。程序集更新后自动清理同路径同签名的旧条目。
 /// </summary>
 public sealed class DecompileCache : IDisposable
 {
@@ -155,9 +155,18 @@ public sealed class DecompileCache : IDisposable
     /// <param name="lines">反编译/元数据结果行列表。</param>
     /// <param name="degraded">随条目保存的诊断（降级解析方法体计数），命中时可经 <see cref="GetRecord"/> 恢复。</param>
     public void Put(CacheKey key, List<string> lines, int degraded = 0)
+        => TryPut(key, lines, degraded, OutputFormatter.CountBytes(lines));
+
+    private bool TryPut(CacheKey key, List<string> lines, int degraded, long size)
     {
         lock (_lock)
         {
+            if (size > _maxBytes)
+            {
+                RemoveEntry(key);
+                RemoveStaleSameAssembly(key);
+                return false;
+            }
             var now = _now();
             if (_map.TryGetValue(key, out var entry))
             {
@@ -165,14 +174,14 @@ public sealed class DecompileCache : IDisposable
                 _lru.Remove(entry.Node!);
                 entry.Lines = lines;
                 entry.Degraded = degraded;
-                entry.TotalBytes = OutputFormatter.CountBytes(lines);
+                entry.TotalBytes = size;
                 entry.LastAccess = now;
                 _totalBytes += entry.TotalBytes;
                 _lru.AddFirst(entry.Node!);
             }
             else
             {
-                var newEntry = new CacheEntry { Lines = lines, Degraded = degraded, TotalBytes = OutputFormatter.CountBytes(lines), LastAccess = now };
+                var newEntry = new CacheEntry { Lines = lines, Degraded = degraded, TotalBytes = size, LastAccess = now };
                 newEntry.Node = _lru.AddFirst(key);
                 _map[key] = newEntry;
                 _totalBytes += newEntry.TotalBytes;
@@ -182,8 +191,8 @@ public sealed class DecompileCache : IDisposable
             RemoveStaleSameAssembly(key);
             // 顺带清理所有已过期的冷数据，再做容量 LRU
             TrimExpired(now);
-            // 总量超限时从队尾逐个驱逐最久未访问条目，直到不超限或只剩当前条目
             EvictIfOver();
+            return true;
         }
     }
 
@@ -194,16 +203,16 @@ public sealed class DecompileCache : IDisposable
     /// <param name="key">回源开始时构造的缓存键。</param>
     /// <param name="lines">反编译/元数据结果行列表。</param>
     /// <param name="degraded">随条目保存的诊断（降级解析方法体计数）。</param>
-    /// <returns>已写入返回 true；版本已变化或指纹不可取返回 false（未写入）。</returns>
+    /// <returns>已写入返回 true；超限、版本已变化或指纹不可取返回 false。</returns>
     public bool TryPutCurrent(CacheKey key, List<string> lines, int degraded = 0)
     {
+        var size = OutputFormatter.CountBytes(lines);
         var current = FileFingerprint.Of(key.AssemblyPath);
         if (current.Length == 0 || !string.Equals(current, key.Fingerprint, StringComparison.Ordinal))
         {
             return false;
         }
-        Put(key, lines, degraded);
-        return true;
+        return TryPut(key, lines, degraded, size);
     }
 
     /// <inheritdoc/>
@@ -246,13 +255,13 @@ public sealed class DecompileCache : IDisposable
     }
 
     /// <summary>
-    /// 总量超限时从队尾（最久未访问）逐个驱逐，直到不超限或只剩当前条目。
+    /// 总量超限时从队尾（最久未访问）逐个驱逐。
     /// </summary>
     private void EvictIfOver()
     {
-        while (_totalBytes > _maxBytes && _map.Count > 1)
+        while (_totalBytes > _maxBytes && _lru.Last is { } last)
         {
-            RemoveEntry(_lru.Last!.Value);
+            RemoveEntry(last.Value);
         }
     }
 

@@ -24,7 +24,7 @@ Phase 03 从路线重整冻结树 `4c638d0eae89d9a8a0c57722432eb9c268f848e8` 起
 
 | 模块 | 当前实现 |
 |---|---|
-| Caching | `DecompileCache` 为进程级 LRU（默认 64 MB、30 分钟滑动过期、5 分钟定时清理）；缓存键由归一化程序集路径、`FileFingerprint`（最后写入时间与长度）及参数签名构成，文件重建后指纹失配并回源。`DebugDocumentCache` 复用同一指纹口径。命中诊断与 `cache_stats` 保留。 |
+| Caching | `DecompileCache` 为进程级 LRU，30 分钟滑动过期、5 分钟定时清理。64 MiB 按 `OutputFormatter.CountBytes` 的文本估算口径计量（每行字符数加一，未计托管堆开销）。单条超出预算时仍可分页读取，不写入缓存，也不驱逐无关查询。键包含归一化路径、文件指纹及参数签名。`FileFingerprint` 在同一句柄读取写入、变更、创建时间及长度，写回前复核，`DebugDocumentCache` 复用同一口径。NTFS 上保留写入时间的替换仍可由变更时间识别。文件系统若未更新这些字段，等长内容变更仍可能无法辨别。 |
 | Pagination | `PageSpec` 表示 1-based 闭区间行页，直接切领域实体并提供下一页推导；`CursorPage` 为按 ID 排序的游标页提供 `limit + 1` 探测与 `NextAfterId`。对象读取、绑定错误历史仍使用各自已有的结构化分页/游标。 |
 | Formatting | `OutputFormatter`/`SectionBuilder` 统一头部信息块、`#MEMBER` 分隔行、占位与行号分页；`AgentFailureText` 把 `Results.AgentFailure` 渲染为可读文本。多数工具仍返回文本，`runtime_history` 使用结构化返回，`screenshot` 返回 `CallToolResult`；表达形式按工具契约选择，无全局格式切换参数。 |
 | RuntimeHistory | 宿主进程内、只追加的不可变证据历史，查询入口 `runtime_history`，详见下节。 |
