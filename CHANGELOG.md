@@ -18,6 +18,8 @@
 
 ### Added
 
+- `runtime_history` 支持按实例、种类和时间等条件直接读取匹配原件。使用 `includeEvidence=true` 获取内容，超出单次预算的原件可分段续读。
+
 - **运行时证据历史**。`runtime_history` 从宿主有界内存按目标实例查询结构化证据索引和原件。历史随宿主退出释放。
 
 - **运行时框架日志**。`ui_runtime_logs` 显式启停并查询每个 Agent 实例的有界历史，支持级别、类别、来源、文本、时间和游标筛选，结果报告历史淘汰。WPF 观察公开 `PresentationTraceSources` 实际送达的事件，Avalonia 观察实际送达应用 `Logger.Sink` 的记录。采集沿用应用日志配置。

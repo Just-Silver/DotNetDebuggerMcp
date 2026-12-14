@@ -33,8 +33,9 @@ Phase 03 从路线重整冻结树 `4c638d0eae89d9a8a0c57722432eb9c268f848e8` 起
 ## 运行时证据历史（RuntimeHistory）
 
 - **生命周期**：历史由 MCP 宿主在进程内有界持有，记录不可变、只追加，宿主退出即释放；无清空工具、无持久化、无后台主动采集或为历史额外读取应用状态。
-- **资源边界**：最多 2048 条，单条载荷上限 512 KiB，保留总量上限 16 MiB。超过单条预算时保留索引并标记原件不可读（`EvidenceRetained=false` 与 `EvidenceUnavailableReason`），不会静默丢弃索引。
-- **查询与翻页**：按运行域（Agent/CLR）、实例、应用、PID、`kind`、`subject` 与时间范围过滤；`afterId` 配合 `throughId` 固定翻页上界，返回 `nextAfterId` 与 `evictedThroughId`。按记录 ID 取内容时仍应用同一筛选条件，避免跨实例取错证据。
+- **资源边界**　宿主最多保留 4096 条索引、64 MiB 序列化原件。单条原件超过 2 MiB 或序列化失败时仍保留索引，`evidenceRetained=false`，`evidenceUnavailableReason` 分别为 `PayloadLimit` 或 `SerializationFailed`。总量或条数超限时按写入顺序淘汰。索引和托管对象开销另计。
+- **查询与翻页**　按实例、应用、PID、`kind`、`subject` 和时间范围筛选。默认查询索引，`includeEvidence=true` 直接返回匹配原件。使用公共 `CursorPage`，每页默认 25 条，最多 100 条。保留筛选与 `throughId`，用 `nextAfterId` 更新 `afterId`。`evictedThroughId` 表示宿主淘汰边界，超过请求起点时该范围可能不完整。按 ID 读取仍应用相同筛选。
+- **输出预算**　每页最多返回 16 KiB 原件数据，索引、JSON 转义及 SDK 的协议包装另计。`budgetLimited` 标识预算导致的提前分页或分段。首条即超限时先返回最多 4096 字节的 JSON 片段，后续按该记录的 `id` 与 `fragment.nextOffset` 续读。记录游标与原件内部偏移独立，读取不会重采或更改存档。
 - **身份与隔离**：Agent 证据以 `InstanceId`（启动代次）区分，PID 复用不会串到旧实例；CLR 证据以会话 `SessionId` 区分。记录只保存已实际采集的结构化观察及结果；命令票据在入库前清空，截图、静态分析、历史查询本身与传输凭证不进入历史。
 - **记录范围**：CLR 侧保存调试工具读取、等待、异常观察等返回证据；Agent 侧保存 find/get/action/input/binding/object/command/wait/visual 等调用结果，以及可判定为 `OutcomeUnknown` 的副作用操作失败。`null`、未采集与读取失败按当时结果分别保留。
 

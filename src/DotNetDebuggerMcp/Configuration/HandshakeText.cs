@@ -89,7 +89,7 @@ internal static class HandshakeText
         sb.Append(UseUiCoordinates);
         sb.Append(UseUiRuntimeObjects);
         sb.Append(UseScreenshot).Append(UseScreenshotElementUi);
-        sb.Append("- **需要复查当前宿主已采集的运行时证据时**，用 `runtime_history` 按运行实例、类型或时间查索引，再按 id 取原件。操作目标前须重新取得当前实例和引用。\n");
+        sb.Append("- **复查本宿主已采集的运行时证据**，用 `runtime_history` 按实例、种类或时间筛选，`includeEvidence=true` 直接取匹配原件，默认查索引。可按 id 精确读取或续读大片段。操作前须重新取得当前实例和引用。\n");
         sb.Append('\n').Append(ToolListPrefix)
             .Append(ToolListDecompile).Append('，').Append(ToolListDebug).Append('，').Append(ToolListUi).Append('，').Append(ToolListScreenshot)
             .Append(ToolListSuffix);

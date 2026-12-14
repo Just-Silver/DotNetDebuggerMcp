@@ -246,7 +246,9 @@ v1 中服务器名称直接放在 `mcp` 下（v2 仍兼容此写法）：
 
 ### 运行时证据历史
 
-`runtime_history` 查询当前宿主曾采集的 CLR 和 Agent 证据。可按 `instance`、`application`、`pid`、`kind`、`subject` 和时间筛选。第一页返回 `throughId`，后续保持筛选与 `throughId`，把 `nextAfterId` 用作下一页的 `afterId`。用 `id` 查一条证据的结构化原件。
+`runtime_history` 查询当前宿主曾采集的 CLR 和 Agent 证据。可按 `instance`、`application`、`pid`、`kind`、`subject` 和时间筛选。默认查索引。需要直接查看某个实例的控件查找结果时，传 `{"instance":"实际实例标识","kind":"find","includeEvidence":true,"limit":3}`，从 `entries[].evidence` 读取原件。也可用 `id` 精确读取一条。
+
+翻页时保留筛选条件和第一页的 `throughId`，把 `nextAfterId` 作为下一页的 `afterId`。`budgetLimited` 表示输出受限。遇到 `fragment`，保留首段 `json`，用同条 `id` 和 `offset=fragment.nextOffset` 读取 `entry.fragment`，直到 `nextOffset` 为空。按顺序拼接各段 `json` 后再解析。[历史容量和输出预算](docs/architecture-current.md#运行时证据历史runtimehistory) 分开计算。
 
 历史以运行实例为键并保存在宿主内存。`evictedThroughId` 表示淘汰边界，`evidenceRetained` 表示原件能否取回。应用退出后仍可查询该宿主内的旧实例，操作前须重新取得当前实例及目标。历史只保存运行时证据，排除截图、静态分析、传输凭证和执行票据。
 

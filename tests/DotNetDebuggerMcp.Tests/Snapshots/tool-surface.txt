@@ -933,7 +933,7 @@
   },
   {
     "name": "runtime_history",
-    "description": "查询本宿主已采集的运行时证据。先用实例、应用、种类、目标或时间范围查索引，再用 id 取一条内容。翻页保留相同筛选和 throughId，使用 nextAfterId 继续。evictedThroughId 是已淘汰边界。证据来自当时的运行实例，操作前须重新取得当前实例及目标。",
+    "description": "按实例、应用、种类、目标或时间查询本宿主已采集的运行时证据。includeEvidence=true 直接读取 entries[].evidence，默认仅索引。翻页保留筛选和 throughId，传 afterId=nextAfterId。budgetLimited 表示受输出预算限制，大原件按 fragment.nextOffset 续读。evictedThroughId 是已淘汰边界，evidenceUnavailableReason 说明原件缺失原因。操作前须重新取得当前实例及目标。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -962,7 +962,7 @@
           "default": null
         },
         "kind": {
-          "description": "证据种类，使用索引中的 kind 值精确匹配。",
+          "description": "精确匹配证据种类，如 find、get、binding-inspect、runtime-logs、clr-stack、clr-variables。可省略。",
           "type": [
             "string",
             "null"
@@ -995,16 +995,26 @@
           "format": "date-time",
           "default": null
         },
+        "includeEvidence": {
+          "description": "直接在匹配页中返回原件，合计最多 16 KiB 原件数据。默认仅索引。",
+          "type": "boolean",
+          "default": false
+        },
         "id": {
-          "description": "按索引记录 ID 读取一条历史证据。省略时查询索引。",
+          "description": "精确读取一条记录，仍应用筛选条件。返回 evidence 或大原件的 entry.fragment。",
           "type": [
             "integer",
             "null"
           ],
           "default": null
         },
+        "offset": {
+          "description": "仅配合 id，传 fragment.nextOffset 续读同一原件。按顺序拼接各段 fragment.json 后解析，nextOffset 为空时结束。",
+          "type": "integer",
+          "default": 0
+        },
         "afterId": {
-          "description": "索引仅返回此 ID 之后的记录。第一页省略。",
+          "description": "仅返回此 ID 之后的记录。第一页省略。",
           "type": "integer",
           "default": 0
         },
@@ -1017,7 +1027,7 @@
           "default": null
         },
         "limit": {
-          "description": "每页最多返回的索引条数，范围 1–100。",
+          "description": "每页最多返回的记录条数，范围 1–100。",
           "type": "integer",
           "default": 25
         }
@@ -1080,6 +1090,36 @@
                 "type": [
                   "string",
                   "null"
+                ]
+              },
+              "evidence": true,
+              "fragment": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "offset": {
+                    "type": "integer"
+                  },
+                  "nextOffset": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "totalBytes": {
+                    "type": "integer"
+                  },
+                  "json": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "offset",
+                  "nextOffset",
+                  "totalBytes",
+                  "json"
                 ]
               }
             },
@@ -1145,6 +1185,10 @@
                 "string",
                 "null"
               ]
+            },
+            "evidence": true,
+            "fragment": {
+              "$ref": "#/properties/entries/items/properties/fragment"
             }
           },
           "required": [
@@ -1157,7 +1201,10 @@
             "evidenceUnavailableReason"
           ]
         },
-        "evidence": true
+        "evidence": true,
+        "budgetLimited": {
+          "type": "boolean"
+        }
       },
       "required": [
         "entries",

@@ -20,7 +20,19 @@ public sealed record RuntimeTarget(string Domain, string Instance, int Pid, stri
 /// <param name="EvidenceRetained">原件是否仍可读取。</param>
 /// <param name="EvidenceUnavailableReason">原件未保存的原因。</param>
 public sealed record RuntimeEvidenceIndex(long Id, DateTimeOffset ObservedUtc, RuntimeTarget Target,
-    string Kind, string? Subject, bool EvidenceRetained, string? EvidenceUnavailableReason);
+    string Kind, string? Subject, bool EvidenceRetained, string? EvidenceUnavailableReason)
+{
+    /// <summary>按条件直读时返回的完整原件。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Evidence { get; init; }
+
+    /// <summary>超过单次输出预算的原件片段。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EvidenceFragment? Fragment { get; init; }
+}
+
+/// <summary>原件 JSON 的连续 UTF-8 片段，按偏移顺序拼接后再解析。</summary>
+public sealed record EvidenceFragment(int Offset, int? NextOffset, int TotalBytes, string Json);
 
 /// <summary>历史索引页或单条原件。</summary>
 /// <param name="Entries">本页索引条目。</param>
@@ -30,7 +42,11 @@ public sealed record RuntimeEvidenceIndex(long Id, DateTimeOffset ObservedUtc, R
 /// <param name="Entry">单条查询的索引。</param>
 /// <param name="Evidence">单条查询的结构化原件。</param>
 public sealed record RuntimeHistoryResult(IReadOnlyList<RuntimeEvidenceIndex> Entries,
-    long? ThroughId, long? NextAfterId, long? EvictedThroughId, RuntimeEvidenceIndex? Entry, JsonElement? Evidence);
+    long? ThroughId, long? NextAfterId, long? EvictedThroughId, RuntimeEvidenceIndex? Entry, JsonElement? Evidence)
+{
+    /// <summary>原件数据是否因输出预算分页或分段。</summary>
+    public bool BudgetLimited { get; init; }
+}
 
 internal sealed record RuntimeHistoryFilter(string? Instance, string? Application, int? Pid, string? Kind,
     string? Subject, DateTimeOffset? Since, DateTimeOffset? Until)
@@ -48,9 +64,11 @@ internal sealed record RuntimeHistoryFilter(string? Instance, string? Applicatio
 internal sealed class RuntimeEvidenceHistory(TimeProvider clock)
 {
     internal const int MaxPageSize = 100;
-    private const int MaxEntries = 2_048;
-    private const int MaxPayloadBytes = 512 * 1024;
-    private const int MaxRetainedBytes = 16 * 1024 * 1024;
+    private const int MaxEntries = 4_096;
+    private const int MaxPayloadBytes = 2 * 1024 * 1024;
+    private const int MaxRetainedBytes = 64 * 1024 * 1024;
+    private const int PagePayloadBytes = 16 * 1024;
+    private const int FragmentBytes = 4096;
     private static readonly JsonSerializerOptions Serialization = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter() }
@@ -96,18 +114,45 @@ internal sealed class RuntimeEvidenceHistory(TimeProvider clock)
         }
     }
 
-    public RuntimeHistoryResult List(RuntimeHistoryFilter filter, long afterId, long? throughId, int limit)
+    public RuntimeHistoryResult List(RuntimeHistoryFilter filter, long afterId, long? throughId, int limit,
+        bool includeEvidence = false)
     {
+        StoredEvidence[] page;
+        long upper, evicted;
+        long? next;
         lock (_gate)
         {
-            var upper = Math.Min(throughId ?? _lastId, _lastId);
-            var matching = _entries.Select(e => e.Index).Where(e => e.Id > afterId && e.Id <= upper && filter.Matches(e));
-            var (page, next) = CursorPage.Read(matching, limit, static entry => entry.Id);
-            return new(page, upper, next, _evictedThroughId, null, null);
+            upper = Math.Min(throughId ?? _lastId, _lastId);
+            evicted = _evictedThroughId;
+            var matching = _entries.Where(e => e.Index.Id > afterId && e.Index.Id <= upper && filter.Matches(e.Index));
+            (page, next) = CursorPage.Read(matching, limit, static e => e.Index.Id);
         }
+
+        var entries = new List<RuntimeEvidenceIndex>(page.Length);
+        var remaining = PagePayloadBytes;
+        var limited = false;
+        foreach (var stored in page)
+        {
+            if (!includeEvidence || !stored.Index.EvidenceRetained)
+            {
+                entries.Add(stored.Index);
+                continue;
+            }
+            if (stored.Payload.Length > remaining)
+            {
+                limited = true;
+                // 首条就超预算时仍须前进，原件剩余部分通过该条的独立偏移续读。
+                if (entries.Count == 0) entries.Add(WithFragment(stored, 0));
+                if (entries.Count < page.Length) next = entries[^1].Id;
+                break;
+            }
+            entries.Add(stored.Index with { Evidence = JsonSerializer.Deserialize<JsonElement>(stored.Payload) });
+            remaining -= stored.Payload.Length;
+        }
+        return new(entries, upper, next, evicted, null, null) { BudgetLimited = limited };
     }
 
-    public RuntimeHistoryResult? Get(long id, RuntimeHistoryFilter filter)
+    public RuntimeHistoryResult? Get(long id, RuntimeHistoryFilter filter, int offset = 0)
     {
         StoredEvidence? stored;
         lock (_gate)
@@ -118,8 +163,21 @@ internal sealed class RuntimeEvidenceHistory(TimeProvider clock)
         }
 
         if (stored is null) return null;
+        if (stored.Payload.Length > PagePayloadBytes || offset != 0)
+            return new([], null, null, null, WithFragment(stored, offset), null) { BudgetLimited = true };
         var evidence = stored.Index.EvidenceRetained ? JsonSerializer.Deserialize<JsonElement>(stored.Payload) : (JsonElement?)null;
         return new([], null, null, null, stored.Index, evidence);
+    }
+
+    private static RuntimeEvidenceIndex WithFragment(StoredEvidence stored, int offset)
+    {
+        var bytes = stored.Payload;
+        if (offset < 0 || offset >= bytes.Length || (bytes[offset] & 0xc0) == 0x80)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        var end = Math.Min(offset + FragmentBytes, bytes.Length);
+        while (end < bytes.Length && (bytes[end] & 0xc0) == 0x80) end--;
+        var json = System.Text.Encoding.UTF8.GetString(bytes, offset, end - offset);
+        return stored.Index with { Fragment = new(offset, end < bytes.Length ? end : null, bytes.Length, json) };
     }
 
     private sealed record StoredEvidence(RuntimeEvidenceIndex Index, byte[] Payload);

@@ -25,7 +25,7 @@
 - `Formatting/OutputFormatter.cs` + `SectionBuilder.cs` — 头部信息块、`#MEMBER` 行、`（无）` 占位、行号分页。
 - `Pagination/PageSpec.cs` + `Pagination/CursorPage.cs` — 行页（1-based 闭区间 + 下一页推导）与按 ID 游标页（`limit+1` 探测）基元；结构化对象/绑定历史仍用各自分页。
 - `Results/AgentFailure.cs` + `Formatting/AgentFailureText.cs` — 统一失败事实（结果种类/请求 Id/执行阶段）与其文本渲染。
-- `RuntimeHistory/` — 宿主进程内只追加的运行时证据历史，查询入口 `runtime_history`；生命周期与资源边界见 `docs/architecture-current.md`「运行时证据历史」。
+- 改 `RuntimeHistory/` 时按[运行时证据历史](../../docs/architecture-current.md#运行时证据历史runtimehistory)核对实例隔离、索引和原件分页、续读及淘汰边界。用真实 stdio 验证结构化响应和握手。
 - `Configuration/` — `AppConfig`、`AppText`（转发 Decompiler 库 `DecompilerText`）、`HandshakeText`（握手 `ServerInstructions` 的全量文本；服务端能力族开关已移除，无按族裁剪）、`CacheSignatures`（**改动必须同步 `CacheStatsTool.ToolNames`**）、`ToolParameterText`。**调试工具文案目前各工具内联、未集中**。
 - `Validation/ArgumentValidators.cs` — 共享校验。**debug 工具校验目前内联**（`TryParseToken`/`RequireStopped` 等），未走共享校验器。
 - `UpdateCheck/` — NuGet 更新检查（磁盘缓存，成功 TTL 24h/失败 1h）。
