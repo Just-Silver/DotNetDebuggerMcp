@@ -40,6 +40,8 @@ public sealed class DebugEngineCore : IAsyncDisposable
     private volatile bool _started;
     /// <summary>目标 pid（引导/CreateProcess 时记录）：退出竞态中 ICorDebug 无法给结论时，用 OS 存活作客观证据。</summary>
     private volatile int _processId;
+    /// <summary>目标 pid（引导真实值，0=尚未引导）。</summary>
+    internal int ProcessId => _processId;
     /// <summary>DisposeAsync 幂等闸：并发/重复释放单飞到同一次收口（后续调用方等同一次结果，不提前返回）。</summary>
     private int _disposeStarted;
     private readonly object _disposeGate = new();
@@ -328,6 +330,8 @@ public sealed class DebugEngineCore : IAsyncDisposable
         _processId = result.ProcessId;
         // 直接返回的进程对象优先采用（门控启动下 CreateProcess 回调迟到）。
         if (result.Process is not null) SetProcess(result.Process);
+        if (result.StartupError is not null)
+            throw new InvalidOperationException(result.StartupError);
         // 泵尚未启动：先同步处理已入队事件直到 _process 就绪（CreateProcess 回调）——最多等 3s
         var procDeadline = DateTime.UtcNow.AddSeconds(3);
         while (_process is null && DateTime.UtcNow < procDeadline)

@@ -45,16 +45,37 @@ public sealed class DebugSessionManagerTests
         // delay 4s：launch 后有足够窗口观察 Running
         var active = await manager.LaunchAsync($"{TestTarget.DebugTargetExe} 3 4", timeoutSeconds: 15, TestContext.Current.CancellationToken);
 
+        Assert.True(active.Session.ProcessId > 0);
+        // 启动后立即打开 Handle：后续 WaitForExitAsync/ExitCode 复用这一已打开的句柄。
+        using var target = System.Diagnostics.Process.GetProcessById(active.Session.ProcessId);
+        _ = target.Handle;
+        var exited = false;
+
         Assert.NotNull(manager.Active);
         Assert.Same(active, manager.Active);
 
-        // attach/launch 后进程停在初始同步点；工具首次会发 continue——Session 层不自动 continue，
-        // 验证 buffer 至少反映 Attaching/None 之后的初始状态（引擎发 Launching 事件）
-        // 注：P2 引擎 attach 后进程停（初始同步点），需显式 continue 才运行。此处只验证管理器可建会话。
         Assert.NotNull(manager.GetInfo());
 
-        await manager.CloseAsync(TestContext.Current.CancellationToken);
-        Assert.Null(manager.Active);
+        try
+        {
+            // Close 只是断开调试：目标须能脱离启动门控独立运行到自然退出（"3 4" = delay 4s 后跑完 Work 退出）。
+            // 若引导把继续事件信号发在枚举句柄关闭之后，目标会永远停在 CLR 启动门、Close 后仍不退出。
+            await manager.CloseAsync(TestContext.Current.CancellationToken);
+            Assert.Null(manager.Active);
+
+            await target.WaitForExitAsync(TestContext.Current.CancellationToken)
+                .WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
+            exited = true;
+            Assert.Equal(0, target.ExitCode);
+        }
+        finally
+        {
+            // 仅失败路径（未自然退出）回收权威 pid 的目标进程，不留无主进程；清理失败不得掩盖断言。
+            if (!exited)
+            {
+                try { target.Kill(); } catch { /* 已退出/清理失败不掩盖断言 */ }
+            }
+        }
     }
 
     [Fact]

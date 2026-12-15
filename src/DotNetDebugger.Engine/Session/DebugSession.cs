@@ -57,6 +57,9 @@ public sealed class DebugSession : IAsyncDisposable
     /// <summary>会话 id（DebugEvent.SessionId）。</summary>
     public string SessionId => _sessionId;
 
+    /// <summary>目标进程 pid（引导真实值，0=尚未引导）。</summary>
+    public int ProcessId => _core.ProcessId;
+
     /// <summary>事件异步序列（Channel 读端，含缓冲事件）。</summary>
     public IAsyncEnumerable<DebugEvent> Events => _core.Events.ReadAllAsync();
 
