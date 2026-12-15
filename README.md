@@ -531,7 +531,7 @@ DotNetDebuggerMcp -a bin/Debug/MyApp.dll -cc -tk 0x06000010                     
 
 ## 第三方组件
 
-本项目直接依赖的上游开源项目（完整传递依赖见各包的 NuGet Dependencies 一栏）：
+本项目直接依赖的上游开源项目（完整第三方组件清单见宿主包内 `THIRD_PARTY_NOTICES.md`）：
 
 | 组件 | 用途 | 来源 / 许可证 |
 |---|---|---|

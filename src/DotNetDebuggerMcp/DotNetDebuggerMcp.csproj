@@ -78,9 +78,29 @@
     <InternalsVisibleTo Include="DotNetDebuggerMcp.Tests" />
   </ItemGroup>
 
-  <!-- PackTool 按 PublishDir/** glob 打包，SDK 的增量清理只删除上次记录的输出，未被记录的陈旧残留会被打进包，故每次发布前全量清 publish 目录。 -->
+  <!-- PackTool 按 PublishDir/** glob 打包且陈旧残留不会被增量清理删除，故每次发布前全量清理；但 PublishDir 可经属性/props/artifacts-path 注入并指向非专用目录，删前必须校验规范化全路径非根、非空且为末段 publish 或 artifacts 布局 publish\<项目>\<配置> 的专用目录，否则明确报错而非误删或静默跳过。 -->
   <Target Name="CleanPublishDirectory" BeforeTargets="PrepareForPublish">
-    <RemoveDir Directories="$(PublishDir)" Condition="'$(PublishDir)' != ''" />
+    <PropertyGroup>
+      <_CleanPublishDirFull Condition="'$(PublishDir)' != ''">$([System.IO.Path]::GetFullPath('$(PublishDir)'))</_CleanPublishDirFull>
+      <_CleanPublishDirTrimmed Condition="'$(_CleanPublishDirFull)' != ''">$(_CleanPublishDirFull.TrimEnd('\'))</_CleanPublishDirTrimmed>
+      <_CleanPublishDirName Condition="'$(_CleanPublishDirTrimmed)' != ''">$([System.IO.Path]::GetFileName('$(_CleanPublishDirTrimmed)'))</_CleanPublishDirName>
+      <_CleanPublishDirNameLower>$(_CleanPublishDirName.ToLowerInvariant())</_CleanPublishDirNameLower>
+      <_CleanPublishDirParent Condition="'$(_CleanPublishDirTrimmed)' != ''">$([System.IO.Path]::GetDirectoryName('$(_CleanPublishDirTrimmed)'))</_CleanPublishDirParent>
+      <_CleanPublishDirParentName Condition="'$(_CleanPublishDirParent)' != ''">$([System.IO.Path]::GetFileName('$(_CleanPublishDirParent)'))</_CleanPublishDirParentName>
+      <_CleanPublishDirParentNameLower>$(_CleanPublishDirParentName.ToLowerInvariant())</_CleanPublishDirParentNameLower>
+      <_CleanPublishDirGrandParent Condition="'$(_CleanPublishDirParent)' != ''">$([System.IO.Path]::GetDirectoryName('$(_CleanPublishDirParent)'))</_CleanPublishDirGrandParent>
+      <_CleanPublishDirGrandParentName Condition="'$(_CleanPublishDirGrandParent)' != ''">$([System.IO.Path]::GetFileName('$(_CleanPublishDirGrandParent)'))</_CleanPublishDirGrandParentName>
+      <_CleanPublishDirGrandParentNameLower>$(_CleanPublishDirGrandParentName.ToLowerInvariant())</_CleanPublishDirGrandParentNameLower>
+      <_CleanPublishDirProjectLower>$(MSBuildProjectName.ToLowerInvariant())</_CleanPublishDirProjectLower>
+      <_CleanPublishDirConfigLower>$(Configuration.ToLowerInvariant())</_CleanPublishDirConfigLower>
+      <_CleanPublishDirRoot Condition="'$(_CleanPublishDirFull)' != ''">$([System.IO.Path]::GetPathRoot('$(_CleanPublishDirFull)'))</_CleanPublishDirRoot>
+      <_CleanPublishDirRootTrimmed Condition="'$(_CleanPublishDirRoot)' != ''">$(_CleanPublishDirRoot.TrimEnd('\'))</_CleanPublishDirRootTrimmed>
+    </PropertyGroup>
+    <Error Condition="'$(PublishDir)' == '' or '$(_CleanPublishDirTrimmed)' == '$(_CleanPublishDirRootTrimmed)'"
+           Text="CleanPublishDirectory 拒绝清理：PublishDir='$(PublishDir)'（规范化='$(_CleanPublishDirFull)'）为空或为文件系统根目录。期望 PublishDir 非空、非根，且为末段 publish（不区分大小写）或 artifacts 布局 publish\$(MSBuildProjectName)\$(Configuration) 的专用发布目录；已中止清理，未删除任何目录。" />
+    <Error Condition="!('$(_CleanPublishDirNameLower)' == 'publish' or ('$(_CleanPublishDirGrandParentNameLower)' == 'publish' and '$(_CleanPublishDirParentNameLower)' == '$(_CleanPublishDirProjectLower)' and '$(_CleanPublishDirNameLower)' == '$(_CleanPublishDirConfigLower)'))"
+           Text="CleanPublishDirectory 拒绝清理：PublishDir='$(PublishDir)'（规范化='$(_CleanPublishDirFull)'，末段='$(_CleanPublishDirName)'）不符合专用发布目录形态。期望末段为 publish（不区分大小写），或 --artifacts-path 布局的 publish\$(MSBuildProjectName)\$(Configuration)；已中止清理，未删除任何目录，请勿将 PublishDir 指向非专用目录。" />
+    <RemoveDir Directories="$(_CleanPublishDirFull)" />
   </Target>
 
   <!-- PackAsTool 的 NETSDK1146：dotnet tool 禁止带平台标签的 TFM（官方错误列表 2026-05 仍在，
