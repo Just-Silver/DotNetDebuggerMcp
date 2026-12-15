@@ -137,7 +137,7 @@ Phase 03 从路线重整冻结树 `4c638d0eae89d9a8a0c57722432eb9c268f848e8` 起
 
 | 项 | 现状值 | 出处 |
 |---|---|---|
-| 宿主包 `DotNetDebuggerMcp` | **2.5.1** | `src/DotNetDebuggerMcp/DotNetDebuggerMcp.csproj` 的 `<Version>`（与 `.mcp/server.json`、`CHANGELOG.md` 三处同步是仓库约定） |
+| 宿主包 `DotNetDebuggerMcp` | **2.6.0** | `src/DotNetDebuggerMcp/DotNetDebuggerMcp.csproj` 的 `<Version>`（与 `.mcp/server.json`、`CHANGELOG.md` 三处同步是仓库约定） |
 | MCP C# SDK | **`ModelContextProtocol` 2.4.1** | 宿主、`DotNetDebuggerMcp.Client` 与宿主测试项目统一为 2.4.1；独立合同宿主 `tests/Fixtures/SdkContractHost` 同版本，`SdkContractTests` 经真实 stdio 覆盖必填/可选、原生类型、可空与显式 null、`structuredContent`/`outputSchema`、`IsError` 与取消传播。完整回归与真实客户端验收状态见[开放问题](planning/open-questions.md)。 |
 | `SharpSight.Agent.Core` | **0.2.0** | `src/SharpSight.Agent.Core/SharpSight.Agent.Core.csproj` 的 `<Version>`；`SharpSight.Agent.Wpf`、`SharpSight.Agent.Avalonia` 以本表明文计同为 0.2.0 |
 | Agent IPC 协议 | **`AgentProtocol.Version = 7`** | `src/SharpSight.Agent.Core/AgentProtocol.cs`（版本不符拒绝连接） |

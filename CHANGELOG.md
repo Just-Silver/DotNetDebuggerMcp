@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-16
+
 ### Breaking
 
 - **MCP 工具合同**。宿主与 Client 使用官方 C# SDK 2.4.1，工具目录和输入绑定由 SDK 生成。移除能力族裁剪。`ui_wait` 使用原生 JSON 标量，`debug_launch.commandLine`、`debug_attach.processId`、`debug_session.action` 和 `debug_set` 的路径及值按必填项公开。
