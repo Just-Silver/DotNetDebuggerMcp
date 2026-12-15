@@ -77,6 +77,11 @@
     <InternalsVisibleTo Include="DotNetDebuggerMcp.Tests" />
   </ItemGroup>
 
+  <!-- PackTool 按 PublishDir/** glob 打包，SDK 的增量清理只删除上次记录的输出，未被记录的陈旧残留会被打进包，故每次发布前全量清 publish 目录。 -->
+  <Target Name="CleanPublishDirectory" BeforeTargets="PrepareForPublish">
+    <RemoveDir Directories="$(PublishDir)" Condition="'$(PublishDir)' != ''" />
+  </Target>
+
   <!-- PackAsTool 的 NETSDK1146：dotnet tool 禁止带平台标签的 TFM（官方错误列表 2026-05 仍在，
        dotnet/sdk#52716 官方支持进行中）。spike 实测（SDK 10.0.401，2026-09-22）：原样 pack ❌、
        官方 RID-specific 路 ❌、两段 Target 清空/恢复平台标识 ✅ pack→install→run 全过。
