@@ -53,7 +53,7 @@ public sealed class DebugSetStopIdentityTests
             await gateReached.Task.WaitAsync(TimeSpan.FromSeconds(20), ct);
 
             await active.Session.ContinueAsync(ct);
-            var nextStop = await WaitStopAsync(active, ct);
+            var nextStop = await WaitStopAsync(active, ct, stop.StopSerial);
             Assert.True(nextStop.StopSerial > stop.StopSerial, "继续后应停在新停点（停点序号更大）");
 
             releaseGate.TrySetResult();
@@ -122,17 +122,18 @@ public sealed class DebugSetStopIdentityTests
         await active.Session.SetSourceLineBreakpointAsync("DebugTarget.cs", sourceLine, "DebugTarget.dll", ct: ct);
     }
 
-    /// <summary>等到缓冲区出现新停点（Stopped），返回该 StopContext。</summary>
-    private static async Task<StopContext> WaitStopAsync(ActiveDebugSession active, CancellationToken ct)
+    /// <summary>等到缓冲区出现序号大于 <paramref name="afterStopSerial"/> 的新停点（Stopped），返回该 StopContext。
+    /// Continue 返回后缓冲仍保留旧停点快照，只等 Stopped 会立即读回旧停点，故必须以序号递增判定新停点。</summary>
+    private static async Task<StopContext> WaitStopAsync(ActiveDebugSession active, CancellationToken ct, long afterStopSerial = 0)
     {
         var deadline = DateTime.UtcNow.AddSeconds(20);
         while (DateTime.UtcNow < deadline)
         {
-            if (active.Buffer.CurrentState == DebugSessionState.Stopped && active.Buffer.LastStop is { } stop)
+            if (active.Buffer.CurrentState == DebugSessionState.Stopped && active.Buffer.LastStop is { } stop && stop.StopSerial > afterStopSerial)
                 return stop;
             await Task.Delay(50, ct);
         }
-        throw new TimeoutException("等待断点停点超时");
+        throw new TimeoutException($"等待序号大于 {afterStopSerial} 的断点停点超时");
     }
 
     /// <summary>WorkBag 循环体第一个可见语句行的源行号（b/n/i 均存活）。</summary>
