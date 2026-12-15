@@ -30,7 +30,7 @@ public static class DebugSessionTool
     /// <param name="cancellationToken">取消令牌（MCP 客户端取消调用时由框架注入）。</param>
     /// <returns>中文结果提示（会话 id、实际工作目录与初始冻结说明）或错误提示。</returns>
     [McpServerTool]
-    [Description("启动并附加 .NET 进程。可解析托管入口时自动运行到 Main 首指令前停住，启动钩子可能已执行。入口停顿失败则启动报错，入口不可解析时冻结在启动期。返回会话 id 和工作目录。设断点后用 debug_continue 运行，待绑定项在模块加载时尝试绑定，可用 debug_breakpoint(action=list) 核对；用 debug_wait 和 debug_frame 确认实际命中。agent=true 时请求 Startup Hook 自动接入 UI Agent（默认 false，不等待 Agent Ready，预检失败只附诊断）。")]
+    [Description("启动并附加 .NET 进程。可解析托管入口时自动运行到入口，冻结在 Main 前（尚未执行首条指令，启动钩子可能已执行），可用 debug_frame 直接读栈。入口停顿失败则启动报错，入口不可解析时冻结在启动期。返回会话 id 和工作目录。设断点后用 debug_continue 运行，待绑定项在模块加载时尝试绑定，可用 debug_breakpoint(action=list) 核对；用 debug_wait 和 debug_frame 确认实际命中。agent=true 时请求 Startup Hook 自动接入 UI Agent（默认 false，不等待 Agent Ready，预检失败只附诊断）。")]
     public static async Task<string> DebugLaunch(
         [Description("目标可执行文件路径（可含参数，如 DebugTarget.exe 3 8；支持带引号路径与 dotnet <dll>），相对当前工作目录（必填）。")] string commandLine,
         [Description("CLR 启动和入口停顿共用的等待预算（秒），默认 30。已开始的原生附加和清理可能使实际耗时超过预算。")] int timeoutSeconds = 30,
