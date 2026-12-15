@@ -232,8 +232,7 @@ public sealed class DebugSessionManager : IAsyncDisposable
 
         var output = new ProcessOutputCapture();
         var transferred = false;
-        DbgShim? shim = null;
-        var unregisterToken = IntPtr.Zero;
+        System.Diagnostics.Process? exitProbe = null;
         SessionEventBuffer? entryBuffer = null;
         DebugSession? engineSession = null;
         try
@@ -241,14 +240,21 @@ public sealed class DebugSessionManager : IAsyncDisposable
             onProcessStarted?.Invoke(process);
 
             var exited = CaptureOutputAndExit(starter, output);
+            ct.ThrowIfCancellationRequested();
+            // 失败时原 Process 会立即释放。趁主线程仍挂起，独立订阅同一目标的退出通知。
+            exitProbe = System.Diagnostics.Process.GetProcessById(process.Id);
+            var probeExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            exitProbe.Exited += (_, _) => probeExited.TrySetResult();
+            exitProbe.EnableRaisingEvents = true;
             var registration = RegisterRuntimeStartup(process, plan, output);
-            shim = registration.Shim;
-            unregisterToken = registration.UnregisterToken;
             DebugBreakpoint? entryBreakpoint = null;
             long initialEntryStopSerial = 0;
+            var resumed = false;
             try
             {
+                ct.ThrowIfCancellationRequested();
                 starter.ResumeMainThread();
+                resumed = true;
                 await WaitForRuntimeStartedAsync(registration.RuntimeStarted, exited, process, plan, output,
                     deadline, ct).ConfigureAwait(false);
                 engineSession = await DebugSession.AttachAsync(process.Id, ExpressionConditionEvaluator.Instance,
@@ -264,9 +270,19 @@ public sealed class DebugSessionManager : IAsyncDisposable
             {
                 // 先放门再注销：原生 Unregister 会等待回调线程结束（门未放时阻塞至原生超时）。
                 registration.Gate.Set();
-                if (TryUnregisterForRuntimeStartup(shim, unregisterToken))
-                    registration.Gate.Dispose();
-                shim = null;
+                if (!resumed || registration.RuntimeStarted.IsCompleted || exited.IsCompleted)
+                {
+                    if (TryUnregisterForRuntimeStartup(registration.Shim, registration.UnregisterToken))
+                        registration.Gate.Dispose();
+                }
+                else
+                {
+                    // Unregister 只尝试唤醒一次，继续事件尚未创建时注销会让稍后启动的 CLR 永久等待。
+                    _ = CompleteAbandonedRegistrationAsync(registration, probeExited.Task, exitProbe);
+                    exitProbe = null;
+                    try { Actions.Log("launch", $"pid={process.Id}", "startup registration cleanup deferred until runtime callback or target exit"); }
+                    catch { /* 观察者异常只丢弃这条轨迹，不得影响已启动的收尾与回调保活 */ }
+                }
                 GC.KeepAlive(registration.Callback);
             }
 
@@ -310,6 +326,7 @@ public sealed class DebugSessionManager : IAsyncDisposable
         }
         finally
         {
+            exitProbe?.Dispose();
             if (entryBuffer is not null)
             {
                 try { await entryBuffer.DisposeAsync().ConfigureAwait(false); } catch { }
@@ -397,6 +414,20 @@ public sealed class DebugSessionManager : IAsyncDisposable
         if (shim is null || token == IntPtr.Zero) return false;
         try { return shim.TryUnregisterForRuntimeStartup(token) == HRESULT.S_OK; }
         catch { return false; }
+    }
+
+    private static async Task CompleteAbandonedRegistrationAsync(
+        (DbgShim Shim, IntPtr UnregisterToken, PSTARTUP_CALLBACK Callback,
+            Task<(bool Started, HRESULT Hr)> RuntimeStarted, ManualResetEventSlim Gate) registration,
+        Task exited, System.Diagnostics.Process exitProbe)
+    {
+        using (exitProbe)
+        {
+            await Task.WhenAny(registration.RuntimeStarted, exited).ConfigureAwait(false);
+            if (TryUnregisterForRuntimeStartup(registration.Shim, registration.UnregisterToken))
+                registration.Gate.Dispose();
+            GC.KeepAlive(registration.Callback);
+        }
     }
 
     /// <summary>

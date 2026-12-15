@@ -207,16 +207,36 @@ public sealed class LaunchLifecycleTests
         return 0;
     }
 
-    /// <summary>启动/入口窗口内取消：失败只释放本次引擎会话，不发布半成品会话，后续 launch 仍可成功。</summary>
+    /// <summary>启动/入口窗口内取消：失败只释放本次引擎会话，不发布半成品会话，后续 launch 仍可成功。
+    /// 取消不得杀死或冻结已启动的目标：无参数短目标被放行后必须自行跑完 Main 并自然退出。</summary>
     [Fact]
     public async Task LaunchAndAttach_CancelDuringStartup_LeavesNoSession_ThenNextLaunchSucceeds()
     {
         await using var manager = new DebugSessionManager();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            manager.LaunchAndAttachAsync(TestTarget.DebugTargetExe, null, _ => cts.Cancel(), ct: cts.Token));
-        Assert.Null(manager.Active);
+        Process? launched = null;
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                manager.LaunchAndAttachAsync(TestTarget.DebugTargetExe, null, process =>
+                {
+                    // 独立句柄：管理器失败清理会释放它持有的同一 Process 对象，测试不能用它等退出。
+                    // 原始句柄必须在退出前取：退出后 Process.Handle 会拒绝重开已退出进程对象。
+                    launched = Process.GetProcessById(process.Id);
+                    _ = launched.Handle;
+                    cts.Cancel();
+                }, ct: cts.Token));
+            Assert.Null(manager.Active);
+            Assert.NotNull(launched);
+            var exited = await WaitForNaturalExitAsync(launched!, TestContext.Current.CancellationToken);
+            Assert.True(exited,
+                $"取消后无参数短目标未自然退出（pid={launched.Id}）：它被留在 CLR 启动门或挂起状态，而不是被放行运行。");
+            Assert.Equal(0, launched.ExitCode);
+        }
+        finally
+        {
+            KillIfAlive(launched);
+        }
 
         long? publishedStop = null;
         manager.ActiveSessionChanged += session => publishedStop = session?.InitialEntryStopSerial;
@@ -226,6 +246,36 @@ public sealed class LaunchLifecycleTests
         Assert.NotEqual(0, active.InitialEntryStopSerial);
         Assert.Equal(active.InitialEntryStopSerial, publishedStop);
         await manager.CloseAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task LaunchAndAttach_CancelPendingLaunch_TargetExitsNaturally()
+    {
+        await using var manager = new DebugSessionManager();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        Process? launched = null;
+        try
+        {
+            var pending = manager.LaunchAndAttachAsync(TestTarget.DebugTargetExe, null, process =>
+            {
+                launched = Process.GetProcessById(process.Id);
+                _ = launched.Handle;
+            }, ct: cts.Token);
+            // 启动调用在恢复主线程后才首次异步让出。此时取消不依赖机器启动耗时。
+            Assert.False(pending.IsCompleted);
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            Assert.Null(manager.Active);
+            Assert.NotNull(launched);
+            var exited = await WaitForNaturalExitAsync(launched!, TestContext.Current.CancellationToken);
+            Assert.True(exited,
+                $"恢复后取消无参数短目标未自然退出（pid={launched.Id}）：启动门唤醒在注销时被错过。");
+            Assert.Equal(0, launched.ExitCode);
+        }
+        finally
+        {
+            KillIfAlive(launched);
+        }
     }
 
     [Fact]
@@ -279,6 +329,17 @@ public sealed class LaunchLifecycleTests
     /// <summary>已 Dispose 的 Process 无法再等待/终止（未释放的启动句柄仍可继续操作）。</summary>
     private static void AssertProcessHandleReleased(Process process)
         => Assert.ThrowsAny<Exception>(() => process.WaitForExit(0));
+
+    /// <summary>异步等待探针进程自然退出：超时只返回 false（不杀进程，收尾由 KillIfAlive 释放探针）。</summary>
+    private static async Task<bool> WaitForNaturalExitAsync(Process process, CancellationToken ct)
+    {
+        try
+        {
+            await process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+            return true;
+        }
+        catch (TimeoutException) { return false; }
+    }
 
     private static void KillIfAlive(Process? process)
     {
