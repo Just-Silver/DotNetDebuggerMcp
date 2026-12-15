@@ -3,7 +3,7 @@
 供 `DotNetDebuggerMcp` 的 `ui_*` / `screenshot` 使用的进程内 Agent。项目需自行引用 Avalonia；Agent 的编译基线为 11.3.0，同一个包用于 11.3+ 和 12.x，不安装或替换目标项目的 Avalonia。
 
 ```bash
-dotnet add package SharpSight.Agent.Avalonia
+dotnet add package SharpSight.Agent.Avalonia --version 0.2.0
 ```
 
 ```csharp

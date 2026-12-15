@@ -22,6 +22,8 @@ namespace DotNetDebuggerMcp.Tests;
 ///   SHARPSIGHT_NUGET_FIXTURES=&lt;nuget根&gt; SHARPSIGHT_TEST_STARTUP_FIXTURES=&lt;hook根&gt; \
 ///     dotnet test --project tests/DotNetDebuggerMcp.Tests/DotNetDebuggerMcp.Tests.csproj -c Release -- \
 ///     --filter-class DotNetDebuggerMcp.Tests.UiVisualDiagnosticsMatrixTests
+/// StartupHook 矩阵依赖 --artifacts-path 位于仓库内：RepositoryRoot 从测试进程路径向上查找
+/// DotNetDebuggerMcp.slnx 定位仓库根，短路径（如 %TEMP% 下）会因找不到仓库根而五格全败。
 /// </summary>
 [Collection("UiTools")]
 public sealed class UiVisualDiagnosticsMatrixTests

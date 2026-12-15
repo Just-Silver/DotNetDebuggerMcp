@@ -3,7 +3,7 @@
 WPF 应用进程内运行时 Agent，供 `DotNetDebuggerMcp` 的 `ui_*` / `screenshot` 使用。
 
 ```bash
-dotnet add package SharpSight.Agent.Wpf
+dotnet add package SharpSight.Agent.Wpf --version 0.2.0
 ```
 
 ```csharp

@@ -25,12 +25,13 @@
 ## 安装
 ### 安装
 ```bash
-dotnet tool install --global DotNetDebuggerMcp 
+dotnet tool install --global DotNetDebuggerMcp --version 2.6.0
 ```
+不加 `--version` 时默认安装 NuGet 上最新已发布版本；指定版本写法为 `--version <版本号>`（如上 `2.6.0`）。
 
 ### 升级
 ```bash
-dotnet tool update --global DotNetDebuggerMcp
+dotnet tool update --global DotNetDebuggerMcp --version 2.6.0
 ```
 
 ### 卸载
@@ -55,8 +56,8 @@ dotnet tool uninstall --global DotNetDebuggerMcp
 **显式接入**：如需由应用主动控制 Agent 的初始化，可安装对应框架的包并调用扩展方法，沿用应用自身的框架版本：
 
 ```bash
-dotnet add package SharpSight.Agent.Wpf        # WPF
-dotnet add package SharpSight.Agent.Avalonia   # 目标项目自行保留自己的 Avalonia 版本
+dotnet add package SharpSight.Agent.Wpf --version 0.2.0        # WPF
+dotnet add package SharpSight.Agent.Avalonia --version 0.2.0   # 目标项目自行保留自己的 Avalonia 版本
 ```
 
 ```csharp
@@ -250,7 +251,7 @@ v1 中服务器名称直接放在 `mcp` 下（v2 仍兼容此写法）：
 
 翻页时保留筛选条件和第一页的 `throughId`，把 `nextAfterId` 作为下一页的 `afterId`。`budgetLimited` 表示输出受限。遇到 `fragment`，保留首段 `json`，用同条 `id` 和 `offset=fragment.nextOffset` 读取 `entry.fragment`，直到 `nextOffset` 为空。按顺序拼接各段 `json` 后再解析。[历史容量和输出预算](docs/architecture-current.md#运行时证据历史runtimehistory) 分开计算。
 
-历史以运行实例为键并保存在宿主内存。`evictedThroughId` 表示淘汰边界，`evidenceRetained` 表示原件能否取回。应用退出后仍可查询该宿主内的旧实例，操作前须重新取得当前实例及目标。历史只保存运行时证据，排除截图、静态分析、传输凭证和执行票据。
+历史以运行实例为键并保存在宿主内存，宿主退出即清空、不持久化。`evictedThroughId` 表示淘汰边界，`evidenceRetained` 表示原件能否取回。应用退出后仍可查询该宿主内的旧实例，操作前须重新取得当前实例及目标。历史只保存运行时证据，排除截图、静态分析、传输凭证和执行票据。
 
 核对 CLR 现场时，请使用 `debug_launch`、`debug_attach` 或 `debug_wait` 返回的会话 id。`debug_set` 的 `value` 使用字符串文法，例如 `"99"` 或 `"null"`。若写后回读失败，`OutcomeUnknown` 表示实际值待确认。先核对原会话、停点和 `debug_evaluate` 的读数，避免重复写入。
 
@@ -535,10 +536,10 @@ DotNetDebuggerMcp -a bin/Debug/MyApp.dll -cc -tk 0x06000010                     
 | 组件 | 用途 | 来源 / 许可证 |
 |---|---|---|
 | ICSharpCode.Decompiler | 反编译引擎 | [ILSpy](https://github.com/icsharpcode/ilspy)（MIT） |
-| Avalonia | Avalonia 运行时 Agent（`SharpSight.Agent.Avalonia`） | [Avalonia](https://github.com/AvaloniaUI/Avalonia)（MIT） |
+| Avalonia | Avalonia 运行时 Agent（`SharpSight.Agent.Avalonia`）的编译引用（`PrivateAssets`，目标项目自行引用、不随包分发） | [Avalonia](https://github.com/AvaloniaUI/Avalonia)（MIT） |
 | ClrDebug | ICorDebug 调试封装 | [NuGet: ClrDebug](https://www.nuget.org/packages/ClrDebug) |
 | Microsoft.Diagnostics.DbgShim.win-x64 | 调试启动器（dbgshim） | [dotnet/diagnostics](https://github.com/dotnet/diagnostics)（MIT） |
-| ModelContextProtocol | MCP C# SDK | [csharp-sdk](https://github.com/modelcontextprotocol/csharp-sdk)（MIT → Apache-2.0 过渡） |
+| ModelContextProtocol | MCP C# SDK | [csharp-sdk](https://github.com/modelcontextprotocol/csharp-sdk)（Apache-2.0，2.4.1；完整分发声明见随包 `THIRD_PARTY_NOTICES.md`） |
 | McMaster.Extensions.Hosting.CommandLine | CLI 参数解析 | [CommandLineUtils](https://github.com/natemcmaster/CommandLineUtils)（Apache-2.0） |
 
 ## License
