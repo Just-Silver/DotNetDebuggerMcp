@@ -97,9 +97,9 @@ jobs:
       - name: Test (${{ matrix.shard }})
         if: matrix.shard != 'startup-hook'
         run: dotnet test --project tests/DotNetDebuggerMcp.Tests/DotNetDebuggerMcp.Tests.csproj -c Release -- ${{ matrix.filters }}
-      - name: Test WPF runtime object inspection
+      - name: Test WPF runtime object and visual diagnostics
         if: matrix.shard == 'ui-agent'
-        run: dotnet test --project tests/SharpSight.Agent.Wpf.Tests/SharpSight.Agent.Wpf.Tests.csproj -c Release -- --filter-class SharpSight.Agent.Wpf.Tests.WpfRuntimeObjectTests --filter-class SharpSight.Agent.Wpf.Tests.WpfWaitSampleTests
+        run: dotnet test --project tests/SharpSight.Agent.Wpf.Tests/SharpSight.Agent.Wpf.Tests.csproj -c Release -- --filter-class SharpSight.Agent.Wpf.Tests.WpfRuntimeObjectTests --filter-class SharpSight.Agent.Wpf.Tests.WpfWaitSampleTests --filter-class SharpSight.Agent.Wpf.Tests.WpfVisualDiagnosticsTests
       - name: Test NuGet visual diagnostics matrix
         if: matrix.shard == 'ui-agent'
         run: dotnet test --project tests/DotNetDebuggerMcp.Tests/DotNetDebuggerMcp.Tests.csproj -c Release -- --filter-method 'DotNetDebuggerMcp.Tests.UiVisualDiagnosticsMatrixTests.实际NuGet接入五版本保持视觉诊断被动且证据完整*'
@@ -123,7 +123,8 @@ jobs:
         run: ./scripts/verify-source-guards.ps1
 
   test-lib:
-    # 库级测试（反编译/文档服务；含「反编译后不残留依赖程序集句柄」回归护栏 AssemblyFileHandleTests）
+    # 库级测试（反编译/文档服务；含「反编译后不残留依赖程序集句柄」回归护栏 AssemblyFileHandleTests；
+    # 另含 Engine/Session 真实 attach 串行测试——两项目 net10.0-windows、本 job 仅需 10.0.x SDK）
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -138,6 +139,10 @@ jobs:
         run: dotnet test --project tests/DotNetDebugger.Decompiler.Tests/DotNetDebugger.Decompiler.Tests.csproj -c Release
       - name: Test (Agent IPC)
         run: dotnet test --project tests/SharpSight.Agent.Core.Tests/SharpSight.Agent.Core.Tests.csproj -c Release
+      - name: Test (Engine)
+        run: dotnet test --project tests/DotNetDebugger.Engine.Tests/DotNetDebugger.Engine.Tests.csproj -c Release
+      - name: Test (Session)
+        run: dotnet test --project tests/DotNetDebugger.Session.Tests/DotNetDebugger.Session.Tests.csproj -c Release
 
   release:
     # 仅版本标签（v*）时打包并发布；需全部分片测试通过
