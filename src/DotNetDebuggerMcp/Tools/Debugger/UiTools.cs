@@ -24,9 +24,9 @@ public static partial class UiTools
 
     /// <summary>列出已注入运行时 Agent 的目标实例。</summary>
     [McpServerTool]
-    [Description("发现 WPF/Avalonia 运行时 Agent 实例（pid、进程名、框架版本、主窗口标题）。多实例时用 instance=pid 或 InstanceId 指定；发现不代表连接已验证。")]
+    [Description("发现 WPF/Avalonia 运行时 Agent 实例。已接入的运行中应用直接调用本工具，无需重启或再次注入。.NET 8+ 两种方式共用相同能力：可改源码时用 NuGet 显式接入，WPF 在 App.OnStartup 用 SharpSight.Agent.Wpf，Avalonia 在 AppBuilder 链用 SharpSight.Agent.Avalonia，调用 UseSharpSightAgent()；免改源码用 ui_launch 或 debug_launch(agent=true) 启动并请求 Startup Hook 自动接入。多实例用 instance=pid 或 InstanceId 指定；发现不代表连接已验证。")]
     public static Task<string> UiInstances(
-        [Description("进程名/窗口标题过滤（子串忽略大小写）；空=全部。")] string process = "",
+        [Description("精确匹配 pid 或 InstanceId，也可按进程名/窗口标题过滤（子串忽略大小写）；空=全部。")] string process = "",
         CancellationToken cancellationToken = default)
     {
         const string tool = "ui_instances";
@@ -49,10 +49,12 @@ public static partial class UiTools
 
         if (filtered.Count == 0)
         {
-            var message = AgentDiscovery.UnknownInjection;
+            var message = all.Count == 0
+                ? AgentUi.MissingAgent
+                : $"发现 {all.Count} 个运行时 Agent 实例，但当前筛选条件无匹配。请清空或调整 process 后再用 ui_instances 查询。";
             if (!string.IsNullOrWhiteSpace(process))
             {
-                try { message = AgentUi.Resolve("", process).Error ?? message; }
+                try { message = AgentUi.Resolve("", process, missingMessage: message).Error ?? message; }
                 catch (Exception ex) { return Task.FromResult(Fail(tool, args, $"Agent 发现失败：{ex.Message}", AgentOutcome.Failed)); }
             }
             return Task.FromResult(Fail(tool, args, message, AgentOutcome.NotExecuted));

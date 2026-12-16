@@ -259,6 +259,8 @@ public sealed class StartupAgentLaunchTests
 
         Assert.Contains("已启动应用", result);
         Assert.Contains("Agent 注入：未启用", result);
+        Assert.Contains("NuGet", result);
+        Assert.Contains("ui_instances", result);
         Kill(ExtractPid(result));
     }
 
@@ -277,6 +279,8 @@ public sealed class StartupAgentLaunchTests
 
             Assert.Contains("已启动", result);
             Assert.Contains("Agent 注入：未启用", result);
+            Assert.Contains("NuGet", result);
+            Assert.Contains("ui_instances", result);
         }
         finally
         {

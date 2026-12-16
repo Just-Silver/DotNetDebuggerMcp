@@ -13,7 +13,7 @@ internal static class HandshakeText
 
     private const string IntroDecompile = "**反编译/静态分析**（程序集还原为 C#、探查类型/成员/调用关系）";
     private const string IntroDebug = "**动态调试**（启动/附加进程，断点、单步、栈/变量实时值，现场改值）";
-    private const string IntroUi = "**UI 调试**（仅 WPF/Avalonia 进程内 Agent：控件树、属性、绑定和交互；`ui_launch` 可配置 Startup Hook 自动接入）";
+    private const string IntroUi = "**UI 调试**（仅 WPF/Avalonia 进程内 Agent：控件树、属性、绑定和交互）";
     private const string IntroScreenshot = "**原生截图**（仅 WPF/Avalonia 进程内 Agent）";
 
     private const string IntroTail = "；反编译与调试引擎均内置，无需外部工具。";
@@ -28,10 +28,12 @@ internal static class HandshakeText
         "- 异常断点 `debug_exceptions(action=set)` 会在匹配的 first-chance 异常处暂停目标；`action=observe` 显式启用有界异常阶段观察，不暂停进程，`status` 查询当前配置和已捕获事件。日志中的异常文本不等同于 CLR 异常事件。\n" +
         "- debug_launch 传 commandLine，debug_attach 传 processId。用 debug_wait 核对会话状态，取消只结束等待。debug_session 传 action 收尾。reset 会移除会话，若释放未确认须核对原目标状态。debug_set 仅写入原停点。若提示未执行，先重新确认停点和目标。若为 OutcomeUnknown，先核对原会话、停点和实际值，勿直接重试。debug_launch 对可解析入口的目标会先运行到 Main 入口点停住再返回；入口停顿失败时启动整体失败（不返回半成品会话）。\n" +
         "- **当需要验证某个运行期假设（强制走某分支 / 置空 / 换引用）时**，停点后用 debug_set 改写现场变量或字段再继续；取表达式值用 debug_evaluate、下钻对象结构用 debug_object、复盘整段经过用 debug_timeline。\n";
-    private const string UseDebugAgentIntegration =
-        "- **需要在调试目标上同时自动接入运行时 UI Agent 时**，debug_launch 传 agent=true（默认 false=纯调试）；Hook 预检失败只附诊断，不影响启动与调试。\n";
+    private const string UseAgentIntegration =
+        "- **WPF/Avalonia（.NET 8+）两种接入方式共用同一套运行时 Agent 能力**。已接入的运行中应用直接用 ui_instances，无需重启或再次注入。\n" +
+        "- 可改源码时，NuGet 显式接入：WPF 用 SharpSight.Agent.Wpf（App.OnStartup），Avalonia 用 SharpSight.Agent.Avalonia（AppBuilder 链），调用 UseSharpSightAgent()。\n" +
+        "- Startup Hook 免改源码，仅在新进程启动时自动接入。用 ui_launch 普通启动（不附加 CLR）或 debug_launch(agent=true) 调试启动（默认 false）。两者不等 Agent 就绪，Hook 预检失败只附诊断，不影响启动或调试。\n";
     private const string UseUiLead =
-        "- **需要查找、读取或操作已注入 Agent 的 WPF/Avalonia 控件时**，先用 ui_instances 发现目标，再用 ui_find 查看控件与能力（tree=visual/logical/semantic；allRoots=true 枚举多窗口/Popup；副作用 index 必须带 frameId）。发现记录不等于已验证连接；缺少记录不能证明未注入。\n- 需要让未改造应用自动接入 Agent 时，用 ui_launch 普通启动（配置 Startup Hook，不附加 CLR 调试器、不等待 Agent Ready）；Hook 预检失败时应用仍会启动并返回诊断，启动后用 ui_instances 确认。";
+        "- 查找或操作控件先用 ui_instances 发现目标，再用 ui_find 查看控件与能力（tree=visual/logical/semantic；allRoots=true 枚举多窗口/Popup；副作用 index 必须带 frameId）。发现记录不等于已验证连接；缺少记录不能证明未注入。";
     private const string UseUiActions = "\n- ui_action 优先用 ui_find 的 node 精确定位。控件语义、command、raise-click 各有独立含义，command 的截止/取消检查只到进入 Execute 前，进入应用回调后超时只停止等待。ExecuteReturned 只确认命令调用返回；Dispatched 只确认派发。ui_input 写属性并可提交绑定，不模拟键盘或失焦。动作日志保留输入预览，绑定更新失败可能返回异常原文。可能改变前台/真实焦点的操作需 allowForegroundChange=true。请用 ui_get/ui_wait 核验业务状态；OutcomeUnknown 先查实际状态，不要直接重试。\n" +
         "- 需要等待控件出现/消失、属性等于期望值或相对基线变化时，用 ui_wait。宿主轮询短采样，只有完整扫描零匹配才确认消失。超时结果区分已知未满足与 Unknown，并保留最后一次有效样本。\n";
     private const string UseUiBinding =
@@ -80,7 +82,7 @@ internal static class HandshakeText
         sb.Append(UseHeader);
         sb.Append(UseDecompile);
         sb.Append(UseDebug);
-        sb.Append(UseDebugAgentIntegration);
+        sb.Append(UseAgentIntegration);
         sb.Append(UseUiLead).Append(UseUiDebugIndependent);
         sb.Append(UseUiActions);
         sb.Append(UseUiBinding);

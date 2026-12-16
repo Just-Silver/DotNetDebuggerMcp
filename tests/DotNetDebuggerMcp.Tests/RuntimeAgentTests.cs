@@ -488,6 +488,13 @@ public sealed class RuntimeAgentTests
             var instances = await Call(mcp, "ui_instances", new());
             Assert.Contains($"pid={first.Id}", instances);
             Assert.Contains($"pid={second.Id}", instances);
+
+            var miss = await Call(mcp, "ui_instances", new() { ["process"] = Guid.NewGuid().ToString("N") });
+            Assert.Contains("筛选条件无匹配", miss);
+            Assert.Contains("process", miss);
+            Assert.DoesNotContain("ui_launch", miss);
+            Assert.DoesNotContain("debug_launch", miss);
+            Assert.Contains("结果: NotExecuted", miss);
         }
         finally
         {

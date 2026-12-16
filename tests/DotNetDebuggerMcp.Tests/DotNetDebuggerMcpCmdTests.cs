@@ -145,6 +145,17 @@ public class DotNetDebuggerMcpCmdTests
         Assert.Contains("ui_find", text);      // UI 自动化族
         Assert.Contains("ui_action", text);
         Assert.Contains("ui_launch", text);
+        Assert.Contains("Startup Hook", text);
+        Assert.Contains("debug_launch(agent=true)", text);
+        Assert.Contains("NuGet", text);
+        Assert.Contains("SharpSight.Agent.Wpf", text);
+        Assert.Contains("SharpSight.Agent.Avalonia", text);
+        Assert.Contains("UseSharpSightAgent()", text);
+        Assert.Contains("ui_instances", text);
+        Assert.Contains("无需重启", text);
+        Assert.Contains("仅在新进程启动时", text);
+        Assert.Contains("发现记录不等于已验证连接", text);
+        Assert.Contains("缺少记录不能证明未注入", text);
         Assert.Contains("ui_hit_test", text);
         Assert.Contains("ui_wheel_event", text);
         Assert.Contains("ui_binding_inspect", text); // 绑定诊断：属性级检查

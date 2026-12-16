@@ -114,6 +114,8 @@ public sealed class AgentDiscoveryDiagnosticsTests
             Assert.Null(resolution.Instance);
             Assert.Equal(AgentDiscoveryStatus.InitializationFailed, resolution.Status);
             Assert.Contains("初始化失败", resolution.Error);
+            Assert.Contains("显式接入", resolution.Error);
+            Assert.Contains("Startup Hook", resolution.Error);
             Assert.DoesNotContain("super-secret-value", resolution.Error);
 
             Assert.True(File.Exists(attempt.RecordPath));

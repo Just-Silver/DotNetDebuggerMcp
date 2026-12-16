@@ -26,7 +26,14 @@ public sealed class AgentOnlyUiTests
             _ => UiTools.UiInstances(process: target, cancellationToken: ct),
         }).WaitAsync(TimeSpan.FromSeconds(15), ct);
 
-        Assert.Contains("未发现可用 Agent，无法确认是否已注入", result);
+        Assert.Contains("ui_instances", result);
         Assert.Contains("结果: NotExecuted", result);
+        if (operation != "instances")
+        {
+            Assert.Contains("未发现可用 Agent，无法确认是否已注入", result);
+            Assert.Contains("UseSharpSightAgent()", result);
+            Assert.Contains("ui_launch", result);
+            Assert.Contains("仅在新进程启动时", result);
+        }
     }
 }

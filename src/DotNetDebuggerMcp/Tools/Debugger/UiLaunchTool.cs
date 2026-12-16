@@ -20,7 +20,7 @@ public static class UiLaunchTool
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>中文结果提示或错误提示。</returns>
     [McpServerTool]
-    [Description("启动一个 WPF/Avalonia 应用并请求 Startup Hook 自动接入运行时 Agent（普通启动：不附加 CLR 调试器、不等待 Agent Ready、不自动 continue）。支持带引号的 apphost 路径与 `dotnet <dll>`，保留原参数/工作目录/环境变量，第三方 DOTNET_STARTUP_HOOKS 按原顺序保留。Hook 预检失败时应用仍会正常启动并返回诊断；启动后用 ui_instances 确认 Agent。需要同时调试 CLR 时改用 debug_launch(agent=true)。")]
+    [Description("启动 .NET 8+ WPF/Avalonia 应用并请求 Startup Hook 自动接入运行时 Agent（免改源码，不附加 CLR 调试器、不等待 Agent Ready、不自动 continue）。已通过 NuGet 显式接入的运行中应用直接用 ui_instances，无需重启。支持带引号的 apphost 路径与 `dotnet <dll>`，保留原参数/工作目录/环境变量，第三方 DOTNET_STARTUP_HOOKS 按原顺序保留。Hook 预检失败时应用仍会正常启动并返回诊断；启动后用 ui_instances 发现 Agent。需要同时调试 CLR 时改用 debug_launch(agent=true)。")]
     public static async Task<string> UiLaunch(
         [Description("目标可执行文件路径（可含参数；支持带引号路径与 dotnet <dll>），相对当前工作目录（必填）。")] string commandLine = "",
         [Description("目标进程工作目录（默认空=目标 exe/dll 所在目录，与 debug_launch 一致）。")] string workingDirectory = "",
