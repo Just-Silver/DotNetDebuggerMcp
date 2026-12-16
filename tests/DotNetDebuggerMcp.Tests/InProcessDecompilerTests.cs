@@ -350,6 +350,39 @@ public class InProcessDecompilerTests
         Assert.Equal("反编译已取消", result);
     }
 
+    [Fact]
+    public async Task RunWithTimeoutAsync_超时返回后_迟到后台任务访问令牌不因源提前释放而失败()
+    {
+        // 超时先返回后才放行后台任务访问所收令牌：令牌源若已随主调用释放，令牌成员访问会抛 ObjectDisposedException 并被后台结果通道观察到。
+        using var release = new ManualResetEventSlim(false);
+        var background = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var result = await InProcessDecompiler.RunWithTimeoutAsync(
+            ct =>
+            {
+                release.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                try
+                {
+                    using var registration = ct.Register(() => { });
+                    _ = ct.WaitHandle;
+                    background.TrySetResult("后台完成");
+                    return "迟到结果";
+                }
+                catch (Exception ex)
+                {
+                    background.TrySetResult(ex.GetType().Name);
+                    return "后台异常";
+                }
+            },
+            TimeSpan.FromMilliseconds(100),
+            CancellationToken.None,
+            "反编译超时，请重试");
+
+        Assert.Equal("反编译超时，请重试", result);
+        release.Set();
+        var backgroundOutcome = await background.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal("后台完成", backgroundOutcome);
+    }
+
     /// <summary>
     /// IsErrorResult 必须识别全部错误提示形态（超限/未找到/非法 token/越界 token/反编译失败兜底），且不误判正常反编译文本。 超限分支受 <see
     /// cref="DotNetDebugger.Decompiler.Configuration.DecompilerConfig.MaxOutputBytes"/>（64MB 字符）限制难以在管道层直接触发，此处以真实超限提示文本 覆盖

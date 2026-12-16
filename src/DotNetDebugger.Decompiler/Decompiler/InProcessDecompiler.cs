@@ -29,9 +29,11 @@ public sealed class InProcessDecompiler
     /// <returns>work 的结果，或 timeoutHint（超时/取消），或失败时的中文错误提示。</returns>
     public static async Task<string> RunWithTimeoutAsync(Func<CancellationToken, string> work, TimeSpan timeout, CancellationToken cancellationToken, string timeoutHint)
     {
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(timeout);
         var task = Task.Run(() => work(cts.Token));
+        // CTS 须在后台任务完成后再释放：超时返回时后台仍可能访问该令牌，随方法返回释放会抛 ObjectDisposedException
+        _ = task.ContinueWith(_ => cts.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         try
         {
             // 超时由 cts.CancelAfter 触发、取消由外部令牌经链接触发：令牌注入 work 后引擎在检查点抛 OCE 自行中断（不再跑完占 CPU）。 取消时
