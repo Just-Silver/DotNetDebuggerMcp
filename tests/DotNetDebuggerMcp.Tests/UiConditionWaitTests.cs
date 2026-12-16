@@ -664,27 +664,24 @@ public sealed class UiConditionWaitTests
     // ===== 证据语义：未知轮次不覆盖末次真实样本 =====
 
     [Fact]
-    public async Task 未知轮次不覆盖末次真实样本与时间()
+    public void 未知轮次不覆盖末次真实样本与时间()
     {
-        var calls = 0;
-        var outcome = await UiConditionWait.RunAsync(Instance(Environment.ProcessId), Spec(timeout: 1), CancellationToken.None,
-            (request, timeout, ct) =>
-            {
-                calls++;
-                if (calls == 1) return Task.FromResult(Sample(matchCount: 0));
-                throw new AgentCallException(
-                    "运行时 Agent 在 2s 内未完成（pid=1，框架 Test）。请求未进入 Agent 连接，未执行（NotExecuted）。",
-                    AgentOutcome.NotExecuted);
-            });
+        var eval = new UiWaitEvaluator(Spec());
+        var sampleUtc = new DateTime(2026, 12, 16, 0, 0, 0, DateTimeKind.Utc);
+        eval.Observe(Sample(matchCount: 0), sampleUtc);
+        var unknownUtc = sampleUtc.AddMilliseconds(250);
+        eval.ObserveInconclusive("采样暂时不可读：运行时 Agent 未完成", unknownUtc);
 
         // 终态仍由末次观察（未知轮次）决定。
-        Assert.Equal(UiWaitTerminal.Unknown, outcome.Terminal);
-        Assert.Contains("采样暂时不可读", outcome.LastObservation!.Detail);
-        Assert.Null(outcome.LastObservation.MatchCount);   // 末次观察是未知轮次
+        var (terminal, _) = eval.ResolveDeadline();
+        Assert.Equal(UiWaitTerminal.Unknown, terminal);
+        Assert.Contains("采样暂时不可读", eval.LastObservation!.Detail);
+        Assert.Equal(unknownUtc, eval.LastObservation.Utc);
+        Assert.Null(eval.LastObservation.MatchCount);   // 末次观察是未知轮次
         // 末次真实样本与其时间独立保留，不被未知轮次覆盖。
-        Assert.NotNull(outcome.LastSample);
-        Assert.Equal(0, outcome.LastSample!.MatchCount);
-        Assert.Equal(outcome.LastSample.Utc, outcome.LastSampleUtc);
+        Assert.NotNull(eval.LastSample);
+        Assert.Equal(0, eval.LastSample!.MatchCount);
+        Assert.Equal(sampleUtc, eval.LastSample.Utc);
     }
 
     [Fact]
