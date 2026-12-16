@@ -31,6 +31,9 @@ public static class AgentInitializationDiagnostics
     /// <summary>单次诊断更新等待同尝试锁的上限；争用通常只有微秒级，超时即放弃本次更新。</summary>
     private static readonly TimeSpan LockWait = TimeSpan.FromMilliseconds(100);
 
+    /// <summary>成功后清理要等并发的同尝试写入完成；磁盘/扫描抖动可能超过百毫秒，仍保持有界等待。</summary>
+    private static readonly TimeSpan SucceededLockWait = TimeSpan.FromSeconds(1);
+
     public static string ResolveDirectory(string? directoryOverride = null)
         => Path.Combine(AgentDiscovery.ResolveDirectory(directoryOverride), DirectoryName);
 
@@ -109,7 +112,7 @@ public static class AgentInitializationDiagnostics
         if (!TryGetAttemptKey(attempt, out var record)) return;
         try
         {
-            using var gate = TryAcquireAttemptLock(record.Pid, record.AttemptId);
+            using var gate = TryAcquireAttemptLock(record.Pid, record.AttemptId, SucceededLockWait);
             if (gate is null) return;
 
             var (status, current) = ReadRecord(attempt.RecordPath);
