@@ -66,6 +66,8 @@ public sealed class StartupScopeTests
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
+                StandardOutputEncoding = new System.Text.UTF8Encoding(false),
+                StandardErrorEncoding = new System.Text.UTF8Encoding(false),
             };
             info.Environment[AgentDiscovery.DirectoryEnvironmentVariable] = directory.FullName;
             scope.Configure(info, StartupAgentLaunch.ResolveHookPath());

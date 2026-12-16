@@ -2,6 +2,7 @@ using System.IO.Pipes;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.Loader;
+using System.Text;
 using SharpSight.Agent.Core;
 using SharpSight.Agent.StartupHook;
 
@@ -102,9 +103,32 @@ internal static class StartupHook
     private static void Report(Exception error)
         => Report($"Startup Hook 初始化失败：{error.GetBaseException().GetType().Name}。");
 
-    private static void Report(string message)
+    internal static void Report(string message) => StartupHookDiagnostics.Report(message);
+}
+
+internal static class StartupHookDiagnostics
+{
+    private static readonly object ReportGate = new();
+
+    internal static void Report(string message)
     {
-        try { Console.Error.WriteLine($"[SharpSight] {message}"); }
+        try
+        {
+            var text = $"[SharpSight] {message}{Environment.NewLine}";
+            // 重定向时按 UTF-8 写出 hook 自己的诊断，不改动目标应用的 Console 编码。
+            if (Console.IsErrorRedirected)
+            {
+                var bytes = Encoding.UTF8.GetBytes(text);
+                var error = Console.OpenStandardError();
+                lock (ReportGate)
+                {
+                    error.Write(bytes);
+                    error.Flush();
+                }
+                return;
+            }
+            Console.Error.WriteLine($"[SharpSight] {message}");
+        }
         catch (IOException ex) { Debug.WriteLine(ex); }
         catch (ObjectDisposedException ex) { Debug.WriteLine(ex); }
     }

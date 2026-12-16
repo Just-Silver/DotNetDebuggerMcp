@@ -1,6 +1,10 @@
+using System.Text;
 using DotNetDebuggerMcp;
 using McMaster.Extensions.CommandLineUtils;
 using Microsoft.Extensions.Hosting;
+
+// Windows 非中文代码页下 Console 默认编码无法表示中文，重定向/捕获时提示会变成 '?'；统一按 UTF-8 输出。
+Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
 // CLI 缺值/未知选项等解析错误统一兜底为中文提示 + 非零退出码，与 MCP 工具「缺参返回提示、不抛异常」的行为对齐； 错误走 stderr（stdout 只承载结果），避免崩溃堆栈直接暴露给用户
 try

@@ -61,7 +61,7 @@ internal static class FrameworkBootstrap
         catch (ApplicationAgentConflictException ex)
         {
             AgentInitializationDiagnostics.Unsupported(attempt, ex.Reason);
-            Console.Error.WriteLine($"[SharpSight] 自有 Agent 依赖未替换，自动接入跳过（{ex.Reason}）。");
+            StartupHookDiagnostics.Report($"自有 Agent 依赖未替换，自动接入跳过（{ex.Reason}）。");
         }
         catch (OperationCanceledException)
         {
@@ -70,12 +70,12 @@ internal static class FrameworkBootstrap
         catch (UnsupportedFrameworkException ex)
         {
             AgentInitializationDiagnostics.Unsupported(attempt, "avalonia-version-unsupported");
-            Console.Error.WriteLine($"[SharpSight] Startup Hook 未接入：{ex.Message}");
+            StartupHookDiagnostics.Report($"Startup Hook 未接入：{ex.Message}");
         }
         catch (Exception ex)
         {
             AgentInitializationDiagnostics.Failed(attempt, ex.GetBaseException());
-            Console.Error.WriteLine($"[SharpSight] Startup Hook 未接入：{ex.GetBaseException().GetType().Name}。");
+            StartupHookDiagnostics.Report($"Startup Hook 未接入：{ex.GetBaseException().GetType().Name}。");
         }
     }
 
