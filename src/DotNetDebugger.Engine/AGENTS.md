@@ -12,14 +12,13 @@
 
 ```
 Engine/    DebugEngineCore / CorDebugBootstrap / DbgShimLoader /
-           CallbackHandler / DebugCommandQueue / BreakpointManager /
+           CallbackHandler / BreakpointManager /
            SymbolNameResolver / TypeNameResolver / ClrProcessFinder /
            ExceptionCaptureBudget / ExceptionEvidence /
            DebugCommandCanceledException / DebugPathWriteCommittedException / DebugPathWriteNotExecutedException(公开失败类型)
 Session/   DebugSession / DebugBreakpoint / ExceptionBreakpointFilter /
            IBreakpointConditionEvaluator(条件断点求值契约，Session 库实现注入) /
            ISourceLineBreakpointResolver(源行断点解析契约，Session 库实现注入)
-Stepping/  StepperManager
 Models/    DebugEvent / DebugSessionState / DebugStackFrame / DebugThreadInfo /
            DebugValue / DebugVariable / FrameLocation / BreakpointSnapshot /
            PathSegment / DebugEvalResult / DebugWriteValue / ExceptionDebugConfig   （纯数据 record）
@@ -47,7 +46,6 @@ Models/    DebugEvent / DebugSessionState / DebugStackFrame / DebugThreadInfo /
 - **路径求值（命令泵内纯读）**：整个外部求值必须压进**一条**泵命令、在同一停点快照内完成——逐段投泵会被排在其间的 continue/单步插队改变停点帧。根名在 locals/arguments（与 `ReadVariablesForThread` 同源：元数据参数名 + PDB 局部名）按名匹配（精确→忽略大小写→slotN 回退）+ `$exception` 伪根；逐段字段（全基类链 `ExactType→Base` 枚举 + 属性约定降级 `X→_x→_X→<X>k__BackingField`）/索引（数组 `GetElementAtPosition` 任意下标、字符串取单字符）直读，段数上限 `PathSegment.MaxSegments`(8)。坑：① `thread.CurrentException` 无在抛异常时 ClrDebug 抛 `S_FALSE`（DebugException），必须 try/catch 兜住；② 取字段前定位对象须处理 null 引用/数组/字符串/标量并给出附段号的中文诊断；③ 测试锚点不能用 Main 入口——attach 发生在 Main 已执行后（同 BreakpointTests 锚 Work 的时序），用 bag 模式的 `WorkBag`/`WorkScores` 入口（参数自入口即存活）。
 - **单步坑（已修，勿回退）**：线程级裸 `thread.CreateStepper().Step()` 会**立即完成且 IP 不动**（StepCompleted 原地 +0x0，表象是「单步无效果」）——必须**帧级 `ilf.CreateStepper()`** + `SetInterceptMask(INTERCEPT_ALL & ~(SECURITY|CLASS_INIT))` + `SetUnmappedStopMask(STOP_NONE)` + **`StepRange`（当前语句 IL 区间 [序列点, 下一序列点)，`SymbolNameResolver.GetStatementIlRange`，PDB 提供）**。**无 PDB 回退也不能用裸 Step**（无序列点同样原地完成）——用 `StepRange([ip, ip+1))` 单条 IL 指令步进（dnSpy 无符号时同款）。循环回边停回循环头 offset 变小是合法的（`StepTests` 断言：首步离开入口、后续不原地）。Engine 测试套件在有/无 `DebugTarget.pdb` 两种状态下都应全绿（局部名断言仅在 PDB 在位时生效）。
 - **launch 时序**：Engine launch 停在初始同步点但目标模块未必加载、直接 `LaunchAsync` 下断点会登记为 pending（重绑机制已实现）——Session 库的 `LaunchAndAttachAsync` 与宿主 `-dbg`/`debug_launch` 走「自起进程 + RegisterForRuntimeStartup 蹲守 CLR 启动（Main 前）再 Attach」路径（dbgshim 原生 launch 无法重定向输出故弃用），不直接用 Engine `LaunchAsync`。新代码留意这个分工。
-- `StepperManager`（Stepping/）是**静态薄封装**（线程级裸 stepper）。真正生效的单步路径不经它——改单步逻辑前先确认实际执行路径（见上文「单步坑」）。
 - **attach 窗口竞速（CI 实录，本地快机器踩不到）**：attach 完成与入口模块加载完成赛跑——`SyncLoadedModules` 快照若跑在加载完成之前，该模块既不在登记表也**不会再发 LoadModule 回调**（已加载完的模块无事件），登记表永久缺模块：pending 断点永不绑定、行断点解析报「已扫描：System.Private.CoreLib.dll」。自愈：`ContinueAsync` 在放行前检查未绑定断点，有则重扫（进程仍冻结=完备快照，能赶上 Main 入口类断点）并发布 BreakpointsChanged。
 - **断开时目标已退出不算失败**：毫秒级目标在 `Continue` 后立刻退出、而 `ExitProcess` 回调尚未派发时，`Stop`/`Detach` 会返回「进程已终止/未同步」类 HRESULT。必须用 ICorDebug 确证或目标进程存活证据区分「已退出、无可断开对象」与真失败；真失败如实抛出、不吞。回归 `DisconnectExitRaceTests`。
 - **写值与取消的失败边界**：写前校验/类型/转换失败（未写入）、写已执行但回读失败（已写入）、排队未开始被取消（未执行）、采集停点之后已离开该停点（未执行，`DebugPathWriteNotExecutedException`）必须是可区分的失败，宿主据此决定是否重试。类型与分层见 `docs/architecture-current.md`「调试执行与生命周期」。
