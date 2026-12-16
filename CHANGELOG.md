@@ -57,6 +57,7 @@
 
 ### Changed
 
+- **第三方许可随包补齐**。宿主包内 `THIRD_PARTY_NOTICES.md` 现收录所分发第三方组件的 Apache-2.0 与 MIT 许可全文及随附通知原文（不再只有组件/版本/许可证名摘要表），再分发宿主包时可直接随包分发该文件。
 - UI 自动化与截图仅支持已接入 Agent 的 WPF/Avalonia 进程；未接入进程不再走外部 UIA/桌面截图，已接入应用调用失败时也不回退。
 - 已注入应用的 `ui_find` 快照按 `InstanceId` 键控并带帧号；后续带筛选的 `ui_find` 会替换快照，旧 `index`/`frameId` 被明确拒绝，而不是静默套用到新快照。
 - 文档：新增运行时 Agent 设计 spec/实施计划；D35 将 UI 自动化与截图收敛为 Agent-only；RDP Child Session 路线按 D34 正式废弃（历史调研保留并标注）。

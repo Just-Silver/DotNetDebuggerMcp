@@ -38,7 +38,7 @@ Windows 上 `git archive` 也可能受 `core.autocrlf=true` 影响，导出的�
 - 修改工具行为时同步真实参数、默认值、必填语义、错误、副作用和关键能力触发条件。用工具目录、握手和实际请求验证可发现性，再同步面向使用者的 README。当前宿主的 SDK 参数绑定和字符串返回是[实现现状](architecture-current.md)，新增或重构以阶段批准的契约为准。跨等待边界保存实际截止、取消和执行阶段，依据目标运行状态表达结果。
 - 已有代码继续复用共享文案、缓存键与元数据标识。更新 `CacheSignatures` 时同步核对 `cache_stats` 的工具名映射。现行反编译管道以 `IsErrorResult` 判断文本是否可缓存，改错误文案时须验证错误和取消不入缓存。此约束随 Phase 08 的实际结果契约调整。
 - 测试验证业务输入输出、失败口径和状态迁移。新克隆或改动夹具后先运行生成脚本，确认使用本次源码或正式包生成的产物，检查测试日志实际路径。改运行逻辑后完成 Release、相关测试及 Client/CLI 验证。纯文档阶段核对冻结树的作用域、来源与引用。
-- 发布前核对宿主 `.csproj`、`.mcp/server.json` 及 CHANGELOG 版本段，并本地验证 CI 正文提取。现有 CI 在 `v*` 标签上打包和发布，标签推送属于公开发布流程，须达到[路线图发布门槛](ROADMAP.md#phase-10--最终独立审查)。遇到推包超时，先查 NuGet 对应版本的 `.nuspec`，索引可能延迟。已发布标签指向原工作流，补建缺失产物前先确认当前事实。
+- 发布由 CI 在 `v*` 标签上强制门禁（不再靠人工核对）：`Verify versions` 步断言 tag 与宿主 `.csproj`、`.mcp/server.json` 两处版本相等、三个 Agent 版本彼此相等；`Pack` 与 `NuGet push` 逐条检查退出码，任一失败即中止；`Audit packages` 步断言恰好四包、nuspec `repository commit` 等于触发 SHA、宿主必备条目齐全且无 Web 残留、三组内嵌载荷与独立包 SHA-256 一致。`--skip-duplicate` 只对同一 tag/SHA 的重跑构成幂等恢复：同版本若来自不同提交，它会静默跳过而非替换已发布内容，因此禁止改动已发布 tag 的内容后重跑，内容有变必须提升版本号再发布。发布前仍本地核对 CHANGELOG 版本段并验证 CI 正文提取；标签推送属于公开发布流程，须达到[路线图发布门槛](ROADMAP.md#phase-10--最终独立审查)并取得授权。遇到推包超时，先查 NuGet 对应版本的 `.nuspec`，索引可能延迟。已发布标签指向原工作流，补建缺失产物前先确认当前事实。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests/Fixtures/generate-testdata.ps1
