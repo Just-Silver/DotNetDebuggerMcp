@@ -230,7 +230,7 @@ jobs:
       - name: Audit packages
         shell: pwsh
         run: |
-          param([string]$ArtifactsDir = 'artifacts')
+          $ArtifactsDir = 'artifacts'
           Add-Type -AssemblyName System.IO.Compression
           if (-not $env:HOST_VERSION) { throw '缺少 HOST_VERSION 环境变量（应由 Verify versions 步经 GITHUB_ENV 传入）' }
           if (-not $env:AGENT_VERSION) { throw '缺少 AGENT_VERSION 环境变量（应由 Verify versions 步经 GITHUB_ENV 传入）' }
@@ -336,7 +336,7 @@ jobs:
         with:
           user: Silver # nuget.org 用户名（profile name，非邮箱）
 
-      # --skip-duplicate 只对同一 tag/SHA 的重跑构成幂等恢复：同版本若来自不同提交，它会静默跳过而非替换已发布内容。
+      # --skip-duplicate 只对同一 tag/SHA 的重跑构成幂等恢复：同版本若来自不同提交，它会静默跳过而非替换已发布内容，随后 Release 仍会上传本次新构建的资产覆盖同名资产。
       # 因此禁止改动已发布 tag 的内容后重跑，内容有变必须提升版本号再发布，否则线上版本将与当前源码不一致且无从察觉。
       - name: NuGet push
         shell: pwsh
