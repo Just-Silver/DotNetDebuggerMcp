@@ -64,7 +64,7 @@ Phase 10 已关闭。关闭条件为 Phase 08 验收（真实 stdio/OpenCode 调
 
 ### #10 宿主包与 StartupHook 分发无字节证据（继承 P2-04，Phase 10 关闭）
 
-Phase 10 已关闭，证据取得于 Phase 09。原关闭条件：对实际打包产物隔离安装与消费，验证宿主包、Startup Hook 与原生依赖的内容、版本及字节证据，不以源码布局推断。依据：Phase 09 对实际打包产物验证，矩阵十格（WPF .NET 8/10 与 Avalonia 11.3.0/12.0.0/12.2.1，× 两类接入）逐格记录加载程序集哈希并与收据规则一致，宿主包内 `agents/` 三载荷与各自 Agent 包条目同哈希（Phase 09 交付记录 `AGENT_NUGET_VALIDATION.md`、`logs/m10-04-audit.log`）；宿主内嵌三 Agent 程序集与独立包字节一致经 Phase 10 基线独立审查独立复算确认。StartupHook 随宿主包分发、无独立包，其证据为宿主包条目哈希与隔离安装 Hook 矩阵消费验证。Phase 10 起 CI `Audit packages` 步持续门禁：四包数量与期望文件名、nuspec 的 `repository commit`、宿主必备条目（含 `agents/` 三载荷）及三组载荷 SHA-256 与独立包一致，任一失败中止发布。
+Phase 10 已关闭，证据取得于 Phase 09。原关闭条件：对实际打包产物隔离安装与消费，验证宿主包、Startup Hook 与原生依赖的内容、版本及字节证据，不以源码布局推断。依据：Phase 09 对实际打包产物验证，矩阵十格（WPF .NET 8/10 与 Avalonia 11.3.0/12.0.0/12.2.1，× 两类接入）逐格记录加载程序集哈希并与收据规则一致，宿主包内 `agents/` 三载荷与各自 Agent 包条目同哈希（Phase 09 交付记录 `AGENT_NUGET_VALIDATION.md`、`logs/m10-04-audit.log`）；宿主内嵌三 Agent 程序集与独立包字节一致经 Phase 10 基线独立审查独立复算确认。StartupHook 随宿主包分发、无独立包，其证据为宿主包条目哈希与隔离安装 Hook 矩阵消费验证。现行独立发版门禁见[工程与验证](../development.md#工程与验证)。
 
 ### #9 夹具回退路径陈旧（继承 R1-08，Phase 10 关闭）
 

@@ -121,6 +121,9 @@ jobs:
       - name: Source guards
         shell: pwsh
         run: ./scripts/verify-source-guards.ps1
+      - name: Test independent release policy
+        shell: pwsh
+        run: ./tests/release-packages.tests.ps1
 
   test-lib:
     # 库级测试（反编译/文档服务；含「反编译后不残留依赖程序集句柄」回归护栏 AssemblyFileHandleTests；
@@ -154,13 +157,13 @@ jobs:
       id-token: write # 允许 GitHub 为本 job 颁发 OIDC 令牌（NuGet 受信任发布用，无需 API key）
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-
-      - name: Build
-        run: dotnet build -c Release src/DotNetDebuggerMcp/DotNetDebuggerMcp.csproj
 
       # 从 CHANGELOG.md 提取当前 tag 对应段落（## [<version>]）作为 GitHub Release 正文写入 release-body.md
       # （缺失则构建失败，防止静默无说明发布）；NuGet 包本身不再内嵌日志，PackageReleaseNotes 改为指向 GitHub Release 页链接。
@@ -181,170 +184,30 @@ jobs:
           $notes = $notes.Trim()
           Set-Content -Path 'release-body.md' -Value $notes -Encoding utf8
 
-      # 版本一致性：tag 与宿主版本（csproj、server.json 两处）必须相等，三个 Agent 版本必须彼此相等；
-      # 任一不一致即中止发布，避免打出与 tag 不符的版本或 Agent 间版本漂移的组合包。
-      - name: Verify versions
+      - name: Prepare and audit release packages
+        id: packages
         shell: pwsh
         run: |
-          $tagVersion = $env:GITHUB_REF_NAME -replace '^v', ''
-          if ($tagVersion -notmatch '^\d+\.\d+\.\d+$') { throw "tag 版本格式非法：期望 ^\d+\.\d+\.\d+$，实际 '$tagVersion'（GITHUB_REF_NAME='$env:GITHUB_REF_NAME'）" }
-          function Get-CsprojVersion([string]$path) {
-            [xml]$proj = Get-Content -Raw $path
-            $node = $proj.SelectSingleNode('//*[local-name()="Version"]')
-            if (-not $node) { throw "csproj 缺少 Version 节点：$path" }
-            return $node.InnerText.Trim()
-          }
-          $hostVersion = Get-CsprojVersion 'src/DotNetDebuggerMcp/DotNetDebuggerMcp.csproj'
-          if ($hostVersion -ne $tagVersion) { throw "宿主版本不一致：期望（tag）$tagVersion，实际 $hostVersion（src/DotNetDebuggerMcp/DotNetDebuggerMcp.csproj）" }
-          $server = Get-Content -Raw 'src/DotNetDebuggerMcp/.mcp/server.json' | ConvertFrom-Json
-          if ($server.version -ne $tagVersion) { throw "server.json version 不一致：期望 $tagVersion，实际 $($server.version)" }
-          if ($server.packages[0].version -ne $tagVersion) { throw "server.json packages[0].version 不一致：期望 $tagVersion，实际 $($server.packages[0].version)" }
-          $agentVersions = [ordered]@{
-            Core = Get-CsprojVersion 'src/SharpSight.Agent.Core/SharpSight.Agent.Core.csproj'
-            Wpf = Get-CsprojVersion 'src/SharpSight.Agent.Wpf/SharpSight.Agent.Wpf.csproj'
-            Avalonia = Get-CsprojVersion 'src/SharpSight.Agent.Avalonia/SharpSight.Agent.Avalonia.csproj'
-          }
-          $agentVersion = $agentVersions['Core']
-          foreach ($name in $agentVersions.Keys) {
-            if ($agentVersions[$name] -ne $agentVersion) { throw "Agent 版本不一致：期望（SharpSight.Agent.Core）$agentVersion，实际 $name=$($agentVersions[$name])" }
-          }
-          "HOST_VERSION=$hostVersion" >> $env:GITHUB_ENV
-          "AGENT_VERSION=$agentVersion" >> $env:GITHUB_ENV
-
-      # 框架依赖打包，无需 -r。
-      - name: Pack
-        shell: pwsh
-        run: |
-          $tag = $env:GITHUB_REF -replace '^refs/tags/v', ''
-          dotnet pack src/DotNetDebuggerMcp/DotNetDebuggerMcp.csproj -c Release --no-build -o artifacts "-p:PackageReleaseNotes=https://github.com/Just-Silver/DotNetDebuggerMcp/releases/tag/v$tag"
-          if ($LASTEXITCODE -ne 0) { throw "pack 失败：DotNetDebuggerMcp（退出码 $LASTEXITCODE）" }
-          # 两个 UI 框架的运行时 Agent 包可独立安装；与其依赖的 Core 一起发布。
-          dotnet pack src/SharpSight.Agent.Core/SharpSight.Agent.Core.csproj -c Release -o artifacts
-          if ($LASTEXITCODE -ne 0) { throw "pack 失败：SharpSight.Agent.Core（退出码 $LASTEXITCODE）" }
-          dotnet pack src/SharpSight.Agent.Wpf/SharpSight.Agent.Wpf.csproj -c Release -o artifacts
-          if ($LASTEXITCODE -ne 0) { throw "pack 失败：SharpSight.Agent.Wpf（退出码 $LASTEXITCODE）" }
-          dotnet pack src/SharpSight.Agent.Avalonia/SharpSight.Agent.Avalonia.csproj -c Release -o artifacts
-          if ($LASTEXITCODE -ne 0) { throw "pack 失败：SharpSight.Agent.Avalonia（退出码 $LASTEXITCODE）" }
-
-      # Pack 后内容审计：四包齐全、nuspec 的 id/version/commit 与预期一致、宿主条目齐全且无 Web 残留、内嵌 Agent 载荷与独立包字节一致；任一失败即中止，禁止把残缺或漂移的包推上 NuGet。
-      - name: Audit packages
-        shell: pwsh
-        run: |
-          $ArtifactsDir = 'artifacts'
-          Add-Type -AssemblyName System.IO.Compression
-          if (-not $env:HOST_VERSION) { throw '缺少 HOST_VERSION 环境变量（应由 Verify versions 步经 GITHUB_ENV 传入）' }
-          if (-not $env:AGENT_VERSION) { throw '缺少 AGENT_VERSION 环境变量（应由 Verify versions 步经 GITHUB_ENV 传入）' }
-          if (-not $env:GITHUB_SHA) { throw '缺少 GITHUB_SHA 环境变量' }
-          function Read-EntryBytes($entry) {
-            $stream = $entry.Open()
-            $memory = [System.IO.MemoryStream]::new()
-            $stream.CopyTo($memory)
-            $stream.Dispose()
-            $bytes = $memory.ToArray()
-            $memory.Dispose()
-            return $bytes
-          }
-          function Open-Package([string]$path) {
-            $stream = [System.IO.File]::OpenRead((Resolve-Path $path).Path)
-            $zip = [System.IO.Compression.ZipArchive]::new($stream, [System.IO.Compression.ZipArchiveMode]::Read)
-            return [pscustomobject]@{ Stream = $stream; Zip = $zip }
-          }
-          function Get-Entry($zip, [string]$pattern) {
-            $entry = $zip.Entries | Where-Object { $_.FullName -like $pattern } | Select-Object -First 1
-            if (-not $entry) { throw "包内缺少条目：模式 '$pattern'，现有条目：$(($zip.Entries.FullName) -join ', ')" }
-            return $entry
-          }
-          function Get-EntryHash([string]$packagePath, [string]$pattern) {
-            $opened = Open-Package $packagePath
-            $hash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData((Read-EntryBytes (Get-Entry $opened.Zip $pattern))))
-            $opened.Zip.Dispose()
-            $opened.Stream.Dispose()
-            return $hash
-          }
-          function Get-ElementText($parent, [string]$localName) {
-            $node = $parent.SelectSingleNode("*[local-name()='$localName']")
-            if (-not $node) { throw "nuspec metadata 缺少 <$localName> 元素" }
-            return $node.InnerText.Trim()
-          }
-          $expected = [ordered]@{
-            DotNetDebuggerMcp = $env:HOST_VERSION
-            'SharpSight.Agent.Core' = $env:AGENT_VERSION
-            'SharpSight.Agent.Wpf' = $env:AGENT_VERSION
-            'SharpSight.Agent.Avalonia' = $env:AGENT_VERSION
-          }
-          if (-not (Test-Path $ArtifactsDir)) { throw "产物目录不存在：$ArtifactsDir" }
-          $packages = @(Get-ChildItem -File (Join-Path $ArtifactsDir '*.nupkg'))
-          $missingExpected = @($expected.Keys | ForEach-Object { $candidate = "$_.$($expected[$_]).nupkg"; if (-not (Test-Path (Join-Path $ArtifactsDir $candidate))) { $candidate } })
-          if ($packages.Count -ne 4) { throw "artifacts 包总数应为 4，实际 $($packages.Count)，缺失：$($missingExpected -join ', ')；现有：$(($packages.Name) -join ', ')" }
-          foreach ($id in $expected.Keys) {
-            $version = $expected[$id]
-            $file = Join-Path $ArtifactsDir "$id.$version.nupkg"
-            if (-not (Test-Path $file)) { throw "缺少包：期望文件 $file" }
-            $opened = Open-Package $file
-            $nuspecText = [System.Text.Encoding]::UTF8.GetString((Read-EntryBytes (Get-Entry $opened.Zip '*.nuspec'))).TrimStart([char]0xFEFF)
-            $opened.Zip.Dispose()
-            $opened.Stream.Dispose()
-            [xml]$nuspec = $nuspecText
-            $metadata = $nuspec.SelectSingleNode("//*[local-name()='metadata']")
-            if (-not $metadata) { throw "$file 的 nuspec 缺少 metadata 元素" }
-            $actualId = Get-ElementText $metadata 'id'
-            $actualVersion = Get-ElementText $metadata 'version'
-            $repository = $metadata.SelectSingleNode("*[local-name()='repository']")
-            $actualCommit = if ($repository) { $repository.GetAttribute('commit') } else { '' }
-            if ($actualId -ne $id) { throw "nuspec id 不一致（$file）：期望 $id，实际 $actualId" }
-            if ($actualVersion -ne $version) { throw "nuspec version 不一致（$file）：期望 $version，实际 $actualVersion" }
-            if ($actualCommit -ne $env:GITHUB_SHA) { throw "nuspec repository commit 不一致（$file）：期望 $($env:GITHUB_SHA)，实际 $actualCommit" }
-          }
-          $hostPackage = Join-Path $ArtifactsDir "DotNetDebuggerMcp.$($expected['DotNetDebuggerMcp']).nupkg"
-          $opened = Open-Package $hostPackage
-          $names = @($opened.Zip.Entries.FullName)
-          $opened.Zip.Dispose()
-          $opened.Stream.Dispose()
-          $required = @(
-            'THIRD_PARTY_NOTICES.md',
-            'tools/net10.0/any/agents/SharpSight.Agent.StartupHook.dll',
-            'tools/net10.0/any/agents/wpf/SharpSight.Agent.Wpf.dll',
-            'tools/net10.0/any/agents/avalonia/SharpSight.Agent.Avalonia.dll',
-            'tools/net10.0/any/runtimes/win-x64/native/dbgshim.dll'
-          )
-          foreach ($requiredEntry in $required) {
-            if ($names -notcontains $requiredEntry) { throw "宿主包缺少条目：$requiredEntry" }
-          }
-          foreach ($name in $names) {
-            if ($name -match '(^|/)wwwroot/') { throw "宿主包含禁止条目（wwwroot）：$name" }
-            if ($name -match 'staticwebassets') { throw "宿主包含禁止条目（staticwebassets）：$name" }
-            if ($name -match 'web\.config$') { throw "宿主包含禁止条目（web.config）：$name" }
-          }
-          $payloads = [ordered]@{
-            Wpf = @{ HostEntry = 'tools/net10.0/any/agents/wpf/SharpSight.Agent.Wpf.dll'; PackageEntry = 'lib/*/SharpSight.Agent.Wpf.dll'; PackageFile = (Join-Path $ArtifactsDir "SharpSight.Agent.Wpf.$($expected['SharpSight.Agent.Wpf']).nupkg") }
-            Avalonia = @{ HostEntry = 'tools/net10.0/any/agents/avalonia/SharpSight.Agent.Avalonia.dll'; PackageEntry = 'lib/*/SharpSight.Agent.Avalonia.dll'; PackageFile = (Join-Path $ArtifactsDir "SharpSight.Agent.Avalonia.$($expected['SharpSight.Agent.Avalonia']).nupkg") }
-            Core = @{ HostEntry = 'tools/net10.0/any/SharpSight.Agent.Core.dll'; PackageEntry = 'lib/net8.0/SharpSight.Agent.Core.dll'; PackageFile = (Join-Path $ArtifactsDir "SharpSight.Agent.Core.$($expected['SharpSight.Agent.Core']).nupkg") }
-          }
-          foreach ($label in $payloads.Keys) {
-            $spec = $payloads[$label]
-            $hostHash = Get-EntryHash $hostPackage $spec.HostEntry
-            $packageHash = Get-EntryHash $spec.PackageFile $spec.PackageEntry
-            if ($hostHash -ne $packageHash) { throw "载荷字节不一致（$label）：宿主包 $hostHash，独立包 $($spec.PackageFile) $packageHash" }
-            "$label 载荷 SHA-256 一致：$hostHash"
-          }
-          'Pack 内容审计通过：四包 nuspec、宿主条目与三组载荷字节均一致'
+          ./scripts/prepare-release.ps1 -Tag $env:GITHUB_REF_NAME
+          $pending = @(Get-ChildItem artifacts/release/push -File -Filter '*.nupkg')
+          "pending=$($pending.Count)" >> $env:GITHUB_OUTPUT
 
       # OIDC 交换出短期 NuGet API 密钥（有效期 1 小时，勿提前获取）
       - name: NuGet login (OIDC -> temp API key)
+        if: steps.packages.outputs.pending != '0'
         uses: NuGet/login@v1
         id: login
         with:
           user: Silver # nuget.org 用户名（profile name，非邮箱）
 
-      # --skip-duplicate 只对同一 tag/SHA 的重跑构成幂等恢复：同版本若来自不同提交，它会静默跳过而非替换已发布内容，随后 Release 仍会上传本次新构建的资产覆盖同名资产。
-      # 因此禁止改动已发布 tag 的内容后重跑，内容有变必须提升版本号再发布，否则线上版本将与当前源码不一致且无从察觉。
       - name: NuGet push
+        if: steps.packages.outputs.pending != '0'
         shell: pwsh
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
-          # --skip-duplicate：重跑/重发时服务端已收录同版本不再以 409 失败（发布可幂等重试）。
-          # --timeout 600：nuget.org 慢或降级恢复期单次上传可能超默认 300s（曾实测 43773ms 后读响应中断）。
-          # 先推 Core（Wpf/Avalonia 依赖它），再推两个 Agent 包，最后推宿主（依赖 Core）。
-          $nupkgs = Get-ChildItem artifacts/*.nupkg | Sort-Object {
+          # 并发发布冲突时停止，重跑前重新核对 NuGet 原件。
+          $nupkgs = Get-ChildItem artifacts/release/push/*.nupkg | Sort-Object {
             switch -Wildcard ($_.Name) {
               'SharpSight.Agent.Core*' { 0 }
               'SharpSight.Agent.Wpf*' { 1 }
@@ -353,7 +216,7 @@ jobs:
             }
           }
           foreach ($nupkg in $nupkgs) {
-            dotnet nuget push $nupkg.FullName --api-key ${{ steps.login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate --timeout 600
+            dotnet nuget push $nupkg.FullName --api-key $env:NUGET_API_KEY --source https://api.nuget.org/v3/index.json --timeout 600
             if ($LASTEXITCODE -ne 0) { throw "push 失败：$($nupkg.Name)（退出码 $LASTEXITCODE）" }
           }
 
@@ -364,4 +227,5 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
           body_path: release-body.md
-          files: artifacts/*.nupkg
+          fail_on_unmatched_files: true
+          files: artifacts/release/assets/*.nupkg

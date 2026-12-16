@@ -2,11 +2,19 @@
 
 本文件记录 ILSpyMcp 各版本的变更，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
-版本号与 `src/DotNetDebuggerMcp/DotNetDebuggerMcp.csproj` 的 `<Version>` 保持一致；发布时 CI 从本文件提取当前版本对应段落作为 GitHub Release 正文（NuGet 包的 `PackageReleaseNotes` 只放指向该 Release 页的链接）。未发布的变更统一记录在 `[Unreleased]`，发布时再转为带日期的版本段落。
+版本段对应 GitHub Release 的批次号，包含宿主更新时与宿主版本一致。各 Agent 独立维护版本。未发布的变更统一记录在 `[Unreleased]`，发布时再转为带日期的版本段落。
 
 本文件面向包使用者（agent 与 CLI 用户），只记录使用者可见的变更（新功能、行为变化、破坏性变更、可感知的修复、默认值/参数描述变化）；内部重构、实现细节、测试改动等一律不记录，请查阅 git 提交历史。
 
 ## [Unreleased]
+
+## [2.6.1] - 2026-12-17
+
+### Fixed
+
+- MCP 握手和工具描述现在同时说明 Startup Hook 自动接入与 NuGet 显式接入。已调用 `UseSharpSightAgent()` 的运行中应用可直接用 `ui_instances` 发现，无需重启或再次注入。
+- `ui_instances` 区分未发现实例和筛选条件无匹配。启动预检与初始化失败时保留具体原因，并提示如何检查相应接入方式。
+- `SharpSight.Agent.Core` 0.2.1 改进初始化失败提示。WPF 和 Avalonia 适配器沿用 0.2.0，Agent IPC 协议保持版本 7。
 
 ## [2.6.0] - 2026-12-16
 
