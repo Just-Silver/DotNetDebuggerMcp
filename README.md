@@ -25,13 +25,13 @@
 ## 安装
 ### 安装
 ```bash
-dotnet tool install --global DotNetDebuggerMcp --version 2.6.0
+dotnet tool install --global DotNetDebuggerMcp
 ```
 不加 `--version` 时默认安装 NuGet 上最新已发布版本；指定版本写法为 `--version <版本号>`（如上 `2.6.0`）。
 
 ### 升级
 ```bash
-dotnet tool update --global DotNetDebuggerMcp --version 2.6.0
+dotnet tool update --global DotNetDebuggerMcp
 ```
 
 ### 卸载
