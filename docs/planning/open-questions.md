@@ -14,14 +14,14 @@
 
 ### #17 Phase 04 日志合成、等待语义及 Windows 路径
 
-- **已处置**　Phase 04 的日志格式丢失、按异常文本推断退出、精确 Text 定位修剪空白均已有 Phase 08 实证。被动等待仅支持 `IsEnabled`、`IsVisible`、`IsChecked`、`Text` 和 `Value`。见 `.review/phase-08-architecture-reconstruction/FINDINGS_RESOLUTION.md` §8.5–8.8。
-- **Windows 深路径**　Phase 04 同一源码 ZIP 在深目录可找到 WPF 夹具文件，但 `Process.Start` 对 264 字符的路径报找不到指定文件。宿主 41 项、WPF 90 项失败，短路径复验通过。后续核对夹具路径及发布安装路径，逐项核实其它启动失败的原因。原件见 `.review/phase-04-runtime-diagnostics/TEST_REPORT.md`。
+- **已处置**　Phase 04 的日志格式丢失、按异常文本推断退出、精确 Text 定位修剪空白均已有 Phase 08 实证。被动等待仅支持 `IsEnabled`、`IsVisible`、`IsChecked`、`Text` 和 `Value`。
+- **Windows 深路径**　Phase 04 同一源码 ZIP 在深目录可找到 WPF 夹具文件，但 `Process.Start` 对 264 字符的路径报找不到指定文件。宿主 41 项、WPF 90 项失败，短路径复验通过。后续核对夹具路径及发布安装路径，逐项核实其它启动失败的原因。
 - **Phase 08** 实测格式说明、有界原始参数、类型化连接错误及原生标量比较。被动 Wait 保留五种属性。深路径实测同一 apphost 的 264 字符路径返回 Win32 错误 2，扩展前缀返回 206，短联接可用。安装路径验证已随 #10 关闭（Phase 09 隔离安装在短路径根下取得证据）；深路径启动失败本身无代码处置，仍属本条登记的已知技术限制，不宣称已修复。[开发规范](../development.md#工程与验证)
 - **已知技术限制（Phase 10 复核）**　深路径部分不是待修复的代码缺陷单，而是 Windows 路径长度限制：同一产物短路径可用、264 字符路径启动失败，当前无代码层面的处置承诺，夹具与安装验证沿用短路径纪律。本条保留活跃仅为登记该限制；前半段日志/等待语义已处置，不重开。
 
 ### #16 Phase 03-R1 进程相关回归波动
 
-Session 首跑的 `DebugActiveProcess` 返回 `0x8007001F`。宿主首跑的一项 CLR 子进程发现和三项 Avalonia 夹具退出检查失败。隔离复跑均通过，触发条件和共同根因待证。原件见 `.review/phase-03-r1-ui-diagnostics/TEST_REPORT.md` 及其链接。后续结合调试进程发现、退出及 Agent 清理证据复核。
+Session 首跑的 `DebugActiveProcess` 返回 `0x8007001F`。宿主首跑的一项 CLR 子进程发现和三项 Avalonia 夹具退出检查失败。隔离复跑均通过，触发条件和共同根因待证。后续结合调试进程发现、退出及 Agent 清理证据复核。
 
 ### #14 Phase 03-R1 证据边界补记
 
@@ -34,12 +34,12 @@ Session 首跑的 `DebugActiveProcess` 返回 `0x8007001F`。宿主首跑的一�
 
 ### #12 WPF/Avalonia 零干扰（Phase 00.7 取得有效证据，Phase 10 复审）
 - **问题**：冻结树宿主 UI 分片两条零打扰断言（WPF 与 Avalonia 各一）被跳过——本机检测到外部桌面活动，本轮未取得「前台窗口与鼠标位置均不受干扰」的证据。
-- **证据（继承）**：`.review/phase-02-r1-viewmodel/TEST_REPORT.md`「失败、重跑及环境限制」段与 `logs/final/host-ui-agent.log`（发现 204 / 通过 202 / 失败 0 / 跳过 2）。
-- **Phase 00.7 证据**：两框架 `FullLoop_NoForegroundOrCursorChange` 独立运行通过。真实桌面采样及环境性首跑、复跑原件见 `.review/phase-00-7-reliable-ui-interaction/INPUT_INTERFERENCE_VALIDATION.md`。**Phase 10** 独立复审有效证据及采样边界。
+- **证据（继承）**：历史 UI 分片记录为发现 204 / 通过 202 / 失败 0 / 跳过 2。
+- **Phase 00.7 证据**：两框架 `FullLoop_NoForegroundOrCursorChange` 独立运行通过。**Phase 10** 独立复审有效证据及采样边界。
 - **Phase 10 复核**　基线独立审查仅确认代码面无物理输入（静态护栏通过）这一必要条件，未复核 Phase 00.7 原件、未复跑桌面采样；据此尚不能关闭，保留活跃直至取得 Phase 10 对 Phase 00.7 有效证据的复核或 QA 桌面采样复跑证据。
 
 ### #8 Phase 02-R1 原件其余已知限制（继承，证据与语义边界）
-以下限制**不随修复消失**，逐条独立可读的正文见本地归档 `.review/phase-roadmap-rebaseline/KNOWN_ISSUES.md`（继承证据：`.review/phase-02-r1-viewmodel/KNOWN_ISSUES.md`、`FINDINGS_RESOLUTION.md`、`COMMAND_TARGET_LIFECYCLE.md`）：
+以下限制**不随修复消失**，按条目列如下：
 - **`UIElement3D` 与从未显示的窗口无独立 IPC 夹具**：WPF 路由验收含 `ContentElement`，两类目标未单独覆盖。
 - **Engine 断开失败与截图 Agent 发现失败的确切触发原因未定**（R1-11）：最终树同名用例通过，触发条件仍未知。
 - **同根瞬态不可证、检查点之间不保证**：附着判定只比较当前根引用相等，无根代次历史；两个检查点之间发生并恢复的变化没有历史保证，不声称检测历史瞬态。
@@ -68,7 +68,7 @@ Phase 10 已关闭，证据取得于 Phase 09。原关闭条件：对实际打�
 
 ### #9 夹具回退路径陈旧（继承 R1-08，Phase 10 关闭）
 
-Phase 10 已关闭。原问题为未设 `SHARPSIGHT_BINDING_FIXTURES` 时回退到 git 忽略的旧产物、同一测试类红绿分叉的环境陷阱。依据：Phase 03 处置后两套 `RuntimeObjectTests` 在进程启动之前经 `BindingFixtureProvenance` 核对来源收据及产物哈希（现行实现 `tests/SharpSight.Agent.Wpf.Tests/WpfRuntimeObjectTests.cs`、`tests/DotNetDebuggerMcp.Tests/AvaloniaRuntimeObjectTests.cs` 的 `RequireVerifiedExe` 调用），缺收据的回退路径启动前显式失败，源指纹、无收据及字节变更的验证原件见本地 `.review/phase-03-ui-diagnostics/logs/fixture-provenance-*`；Phase 10 基线独立审查确认该核验在位。回退路径本身保留（当前源码重建后可继续运行），但静默红绿分叉已显式化，故关闭。当前操作见[全局开发规范](../development.md#工程与验证)。
+Phase 10 已关闭。原问题为未设 `SHARPSIGHT_BINDING_FIXTURES` 时回退到 git 忽略的旧产物、同一测试类红绿分叉的环境陷阱。依据：Phase 03 处置后两套 `RuntimeObjectTests` 在进程启动之前经 `BindingFixtureProvenance` 核对来源收据及产物哈希（现行实现 `tests/SharpSight.Agent.Wpf.Tests/WpfRuntimeObjectTests.cs`、`tests/DotNetDebuggerMcp.Tests/AvaloniaRuntimeObjectTests.cs` 的 `RequireVerifiedExe` 调用），缺收据的回退路径启动前显式失败；Phase 10 基线独立审查确认该核验在位。回退路径本身保留（当前源码重建后可继续运行），但静默红绿分叉已显式化，故关闭。当前操作见[全局开发规范](../development.md#工程与验证)。
 
 ### #15 WPF Grid 不可读轨道的索引语义
 
@@ -76,11 +76,11 @@ Phase 08 已关闭。派生轨道能触发旧实现的精确类型过滤并导�
 
 ### #13 属性观察取消与释放竞态（Phase 04 已专项关闭；Phase 08 复验）
 
-Phase 02-R1 的 `CancelledSameKeyRetryWaitLeavesNoZombieSlotAfterRecovery` 曾在 `StartCount` 预期 1、实际 2 失败。Phase 04 通过真实管道中继复现取消传播落后导致的同键迟到重建。`StartCount=2`、`ReleaseCount=2`、`ActiveCount=0`、`PeakActiveCount=1` 表明两次串行订阅均已释放。取消回执与名额所有权见 [D42](decisions.md#d42--属性观察取消回执与退订所有权分离)。红绿、长请求 IPC 和 15 轮专项压测见 `.review/phase-04-runtime-diagnostics/OBSERVATION_RACE_ANALYSIS.md`。Phase 08 在 v7 管道上执行十轮绑定取消、三轮服务器取消及按方法专项。真实暂停队列回归见 `R2F08ClrQueueTests`。
+Phase 02-R1 的 `CancelledSameKeyRetryWaitLeavesNoZombieSlotAfterRecovery` 曾在 `StartCount` 预期 1、实际 2 失败。Phase 04 通过真实管道中继复现取消传播落后导致的同键迟到重建。`StartCount=2`、`ReleaseCount=2`、`ActiveCount=0`、`PeakActiveCount=1` 表明两次串行订阅均已释放。取消回执与名额所有权见 [D42](decisions.md#d42--属性观察取消回执与退订所有权分离)。Phase 08 在 v7 管道上执行十轮绑定取消、三轮服务器取消及按方法专项。真实暂停队列回归见 `R2F08ClrQueueTests`。
 
 ### #11 工具描述与默认值合同不完整（继承 P2-03）
 
-Phase 02-R1 的 `AgentCopyGuardTests` 仅核对命令语义片段（`.review/phase-02-r1-viewmodel/FINDINGS_RESOLUTION.md` R1-06、R1-09）。Phase 08 已关闭，`ToolSurfaceContractTests` 通过真实 `tools/list` 核对完整工具描述、参数说明、必填项、默认值与输出 Schema。注入上下文不属于公开参数。
+Phase 02-R1 的 `AgentCopyGuardTests` 仅核对命令语义片段（R1-06、R1-09）。Phase 08 已关闭，`ToolSurfaceContractTests` 通过真实 `tools/list` 核对完整工具描述、参数说明、必填项、默认值与输出 Schema。注入上下文不属于公开参数。
 
 > 以下条目在形成时已解决并有 D# 结论；2026-12-09 逐条核对现状与归属，仅加注、不改判。
 

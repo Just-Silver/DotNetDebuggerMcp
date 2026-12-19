@@ -61,7 +61,7 @@ jobs:
         run: |
           $fixtures = Join-Path $env:RUNNER_TEMP 'startup-hook-fixtures'
           $explicit = Join-Path $env:RUNNER_TEMP 'startup-hook-explicit'
-          $compatibility = Join-Path $env:GITHUB_WORKSPACE '.review/startup-hook-compatibility'
+          $compatibility = Join-Path $env:RUNNER_TEMP 'startup-hook-compatibility-fixtures'
           ./tests/Fixtures/generate-startup-hook-testdata.ps1 -ArtifactsPath $fixtures
           foreach ($name in 'WpfBindingSample', 'AvaloniaSample') {
             dotnet build "tests/Fixtures/$name/$name.csproj" -c Release --artifacts-path $explicit

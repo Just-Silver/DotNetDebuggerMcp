@@ -2,10 +2,8 @@
 
 # 参考源码清单
 
-2026-12-09 从仓库根目录相对路径 `../ReferenceSources/` 只读盘点。原始记录随本阶段审查包分发。
+2026-12-09 从仓库根目录相对路径 `../ReferenceSources/` 只读盘点。
 
-- **原始可复核日志**：`.review/work/phase-roadmap-rebaseline/reference-inventory.log`
-- **审查版（含阶段映射与缺口表）**：`.review/phase-roadmap-rebaseline/REFERENCE_SOURCE_INVENTORY.md`
 - 快照时间：全部项目目录 LastWriteTime 为 2026-12-09 22:16–22:19；总计约 1.28 GB、20 个项目。
 
 ## 证据边界
@@ -13,7 +11,7 @@
 1. **20/20 项目均无 `.git`**：commit / branch / tag 不可核。下表"版本证据"一律为**快照内文件内容**（package.json、Directory.Build.props、CHANGELOG 等），不是上游发布 tag。
 2. **项目身份**以 `package.json` 的 `repository`、README 内仓库链接、LICENSE 版权行为准，**不以目录名为准**。
 3. 未联网核验上游最新状态；"⚠"表示版本在快照中未固化或存在占位/不一致。
-4. 更新本清单时：重新盘点须同步更新日志与审查版，并在此注明新日期与新日志路径。
+4. 更新本清单时：重新盘点并在此注明新日期。
 
 ## 项目清单
 

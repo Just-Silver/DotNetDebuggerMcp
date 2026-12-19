@@ -369,10 +369,7 @@ public sealed class FrameworkPointTests
     {
         var configured = Environment.GetEnvironmentVariable("SHARPSIGHT_TEST_STARTUP_FIXTURES");
         if (!string.IsNullOrWhiteSpace(configured) && Directory.Exists(configured)) return configured;
-        // 本地红证据默认指向 Phase 00.6 预构建夹具；CI 无该目录时跳过。
-        var fallback = Path.Combine(TestDataPaths.RepositoryRoot, ".review", "work", "phase-00-6-virtual-input", "final-fixtures");
-        if (Directory.Exists(fallback)) return fallback;
-        Assert.Skip("未提供 Startup Hook 夹具目录 SHARPSIGHT_TEST_STARTUP_FIXTURES，且无本地 Phase 00.6 夹具。");
+        Assert.Skip("未提供 Startup Hook 夹具目录 SHARPSIGHT_TEST_STARTUP_FIXTURES。");
         return "";
     }
 

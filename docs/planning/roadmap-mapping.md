@@ -6,15 +6,15 @@
 ## 1. 证据基准与级别
 
 - **冻结树** `567d269bfcb66ee06a434238126b1912c0ba3d59`（Phase 02-R1 主体专项审查通过后的基线，见 [D40](decisions.md)；`git cat-file -t` 为 **tree 对象**，非 commit）。旧规划正文以 `git show 567d269:docs/ROADMAP.md`（80 行）与该树的 `docs/planning/decisions.md` 为准。
-- **搜索范围**：当前工作区 `docs/`、`src/`、`tests/` 全部 Markdown；`.review/` 各阶段审查目录（含 `.review/work/` 工作树快照，作旁证）；git 对象与历史（`git grep <tree>`、`git log --all -S`、`git diff HEAD <tree>`）。
+- **搜索范围**：当前工作区 `docs/`、`src/`、`tests/` 全部 Markdown；git 对象与历史（`git grep <tree>`、`git log --all -S`、`git diff HEAD <tree>`）。
 - **证据级别**：
   - **原文级**——旧文档有可逐字引用的完整句子；
   - **概括级**——旧文档只有短语级描述，无细化条目；
-  - **缺失**——旧文档（含全部已检索的 git 历史与 `.review` 快照）未找到，需求来自用户明确列出或新路线文档。
+  - **缺失**——旧文档（含全部已检索的 git 历史）未找到，需求来自用户明确列出或新路线文档。
 
 ## 2. 旧规划主体位置盘点（逐 Phase）
 
-**结论：Phase 00.7/03/04/05/06/07/08/09/10 均无专属 spec 或实施计划。** `docs/planning/specs/` 与 `docs/planning/plans/` 的全量文件清单（见 [specs/README.md](specs/README.md)）不含上述任一阶段的专项文档；最邻近的材料是 `specs/2026-12-08-startup-hook-design.md`（00.5）、`specs/2026-12-08-binding-diagnostics-design.md`（01）与 `.review/phase-02*`（02/02-R1 设计与审查）。旧正文唯一载体是冻结树的 `docs/ROADMAP.md`。
+**结论：Phase 00.7/03/04/05/06/07/08/09/10 均无专属 spec 或实施计划。** `docs/planning/specs/` 与 `docs/planning/plans/` 的全量文件清单（见 [specs/README.md](specs/README.md)）不含上述任一阶段的专项文档；最邻近的材料是 `specs/2026-12-08-startup-hook-design.md`（00.5）与 `specs/2026-12-08-binding-diagnostics-design.md`（01）。旧正文唯一载体是冻结树的 `docs/ROADMAP.md`。
 
 | 旧 Phase | 位置（冻结树） | 旧原文（摘录） | 级别 |
 |---|---|---|---|
@@ -23,14 +23,12 @@
 | 04 | ROADMAP L15；decisions D39 | 「Phase 04 日志、异常与事件追踪，建设统一内存诊断和主动清空」；D39「主动清空纳入 Phase 04 的统一内存诊断接口」 | 概括级 |
 | 05 | ROADMAP L15 | 「Phase 05 性能与网络诊断」 | 概括级（仅词组） |
 | 06 | ROADMAP L15；decisions D39 | 「Phase 06 Snapshot、Diff 与 Assert」；D39 将「Snapshot 及后续诊断数据」纳入有界内存约束 | 概括级（仅词组） |
-| 07 | ROADMAP L15 | 「Phase 07 高级诊断」——工作区、`.review/` 与全部 git 历史（`git log --all -S "Phase 07"`、`-S "高级诊断"`）均仅此一处 | 概括级（仅词组；**子项分解原文不存在**） |
+| 07 | ROADMAP L15 | 「Phase 07 高级诊断」——工作区与全部 git 历史（`git log --all -S "Phase 07"`、`-S "高级诊断"`）均仅此一处 | 概括级（仅词组；**子项分解原文不存在**） |
 | 08 | ROADMAP L16；decisions D38 | 「全仓库 MCP 渐进式披露」；「两项均需先由用户参与交互式架构讨论，未确定具体方案」；D38「Phase 08 MCP 渐进式披露和 Phase 09 包发行，在各自阶段与用户单独讨论」 | 概括级（原文自述未定方案） |
 | 09 | ROADMAP L16；decisions D38 | 「NuGet 发行、CI/CD 和预发布」 | 概括级（原文自述未定方案） |
 | 10 | ROADMAP L16 | 「最终安全、代码审查与正式发布」 | 概括级 |
 
-历史快照旁证：`.review/phase-00-6-virtual-input/ROADMAP.md` L15 保存了更早措辞（「Phase 02 ViewModel、Command 与对象检查」，尚无 DataContext），`.review/work/` 下各阶段工作树内的 `docs/ROADMAP.md` 副本与上表一致或更早——**均无更细的 Phase 03–10 正文**。
-
-**载体性质**：`git diff HEAD 567d269 -- docs/ROADMAP.md docs/planning/decisions.md` 显示冻结树相对 HEAD 在这两文件各有新增（ROADMAP +31 行、decisions +72 行）。`git log --all -S` 未在可达历史找到上述阶段标题或 D39 标题的对应变更。冻结树和审查快照提供实际旧文档证据，HEAD（`495738e`，v2.5.1）不含该批运行时 Agent 路线段。
+**载体性质**：`git diff HEAD 567d269 -- docs/ROADMAP.md docs/planning/decisions.md` 显示冻结树相对 HEAD 在这两文件各有新增（ROADMAP +31 行、decisions +72 行）。`git log --all -S` 未在可达历史找到上述阶段标题或 D39 标题的对应变更。冻结树提供实际旧文档证据，HEAD（`495738e`，v2.5.1）不含该批运行时 Agent 路线段。
 
 ## 3. 新旧路线映射
 
@@ -38,17 +36,17 @@
 
 | 旧 Phase | 新去向 | 主要依据 |
 |---|---|---|
-| 00.5 | 自动接入已实现。正式宿主分发和包字节证据进入 Phase 09 | 旧 ROADMAP「Phase 00.5」、D36、`specs/2026-12-08-startup-hook-design.md` 及 `.review/phase-00-5-startup-hook/`。冻结链验证 Startup Hook 分片，真实宿主包为独立开放项。 |
-| 00.6 | 已完成公开 API 研究和安全子集。完整交互语义继续在 Phase 00.7 研究 | 旧 ROADMAP「进程内框架输入研究与安全子集」与 `.review/phase-00-6-virtual-input/`。保留命中测试与 Avalonia 滚轮派发的证据，并继续验证双框架零干扰。 |
-| 00.7 | Phase 00.7 可靠 UI 交互专项研究（Phase 04 之后） | 新 ROADMAP「Phase 00.7」节：真实用户交互语义验收、公开交互入口研究、无系统输入抢占、双框架重验 `FullLoop_NoForegroundOrCursorChange`；D40「Phase 00.7 以真实用户交互语义实测确定实现」。旧 00.7 的研究主题（自定义控件/公开 API/Command）被承接。双零干扰重验证据基础：`.review/phase-00-6-virtual-input/NON_INTERFERENCE_REPORT.md` 与 `tests/DotNetDebuggerMcp.Tests/RuntimeAgentTests.cs` 的两个用例 |
+| 00.5 | 自动接入已实现。正式宿主分发和包字节证据进入 Phase 09 | 旧 ROADMAP「Phase 00.5」、D36 与 `specs/2026-12-08-startup-hook-design.md`。冻结链验证 Startup Hook 分片，真实宿主包为独立开放项。 |
+| 00.6 | 已完成公开 API 研究和安全子集。完整交互语义继续在 Phase 00.7 研究 | 旧 ROADMAP「进程内框架输入研究与安全子集」。保留命中测试与 Avalonia 滚轮派发的证据，并继续验证双框架零干扰。 |
+| 00.7 | Phase 00.7 可靠 UI 交互专项研究（Phase 04 之后） | 新 ROADMAP「Phase 00.7」节：真实用户交互语义验收、公开交互入口研究、无系统输入抢占、双框架重验 `FullLoop_NoForegroundOrCursorChange`；D40「Phase 00.7 以真实用户交互语义实测确定实现」。旧 00.7 的研究主题（自定义控件/公开 API/Command）被承接。双零干扰重验证据基础为 `tests/DotNetDebuggerMcp.Tests/RuntimeAgentTests.cs` 的两个用例 |
 | 03 | Phase 03 UI 深度诊断 | 新 ROADMAP「Phase 03」节：在旧「布局、样式、模板、资源与主题」上补属性来源与可证实/不可观测边界、框架版本公开 API 观测边界；Spyglass 研究承接 D38；排除自动布局故障分析引擎与运行时 UI 编辑器 |
-| 04 | Phase 04 运行时诊断 | 新 ROADMAP「Phase 04」节：日志/异常/事件观察及等待、`debug_wait` 保留、`ui_wait` 完善、Spyglass 异步条件等待研究、**属性观察取消与释放竞态专项复现**（证据出处：`.review/phase-02-r1-viewmodel/FINDINGS_RESOLUTION.md` R1-12「单次通过不能证明该竞态消失，R1 沿用现有属性观察实现」）；D40：D39 的 Phase 04 统一历史管理随 06 并入 08 重新划分，主动清空不构成本次发行承诺；UI Idle、通用 Assert、自动业务验证工作流取消 |
+| 04 | Phase 04 运行时诊断 | 新 ROADMAP「Phase 04」节：日志/异常/事件观察及等待、`debug_wait` 保留、`ui_wait` 完善、Spyglass 异步条件等待研究、**属性观察取消与释放竞态专项复现**（Phase 02-R1 R1-12 沿用现有属性观察实现，单次通过不能证明该竞态消失）；D40：D39 的 Phase 04 统一历史管理随 06 并入 08 重新划分，主动清空不构成本次发行承诺；UI Idle、通用 Assert、自动业务验证工作流取消 |
 | 05 | 暂缓，独立远期文档 [deferred-performance-network.md](deferred-performance-network.md) | 新 ROADMAP「Phase 05 · 暂缓」节；远期文档已存在（职责：保留远期范围与重启条件，禁止预留基础设施） |
 | 06 | 并入 Phase 08 | 新 ROADMAP「Phase 06 · 并入 Phase 08」节，逐项处置见 §5 |
 | 07 | 取消独立阶段，子项分流 03/04/00.7/08/05 | 新 ROADMAP「Phase 07 · 取消独立阶段」节，逐项核销见 §4 |
 | 08 | Phase 08 公共架构与 MCP 使用体验 | 新 ROADMAP「Phase 08」节 + [目标架构](../architecture-target.md)：Caching、Pagination、Formatting、RuntimeHistory、Results、执行生命周期与 MCP 暴露层重整、完全移除服务端能力族裁剪、握手/披露核定、真实 AI 任务验收；D40「Phase 08 完全移除裁剪并重新验证披露」。**注意**：旧原文「全仓库 MCP 渐进式披露」在新路线降为待研究核定项，非承诺 |
 | 09 | Phase 09 发布与分发验证 | 新 ROADMAP「Phase 09」节：统一 MCP 包 + 三个 Agent NuGet 包（首发 `0.1.0`）、Startup Hook 随包、IPC 只接受相同协议、隔离安装消费验证。现有 `v*` 标签路径及授权条件见[全局开发规范](../development.md#工程与验证)。旧证据仅概括级 |
-| 10 | Phase 10 最终独立审查 | 新 ROADMAP「Phase 10」节：全量独立审查、P0/P1 清零、P2 口径、核对 00.7/08/09 证据、发布须用户明确授权。旧证据仅概括级；`.review/delivery/*` 的逐阶段交付审查包是既有实践基础 |
+| 10 | Phase 10 最终独立审查 | 新 ROADMAP「Phase 10」节：全量独立审查、P0/P1 清零、P2 口径、核对 00.7/08/09 证据、发布须用户明确授权。旧证据仅概括级 |
 
 ## 4. Phase 07 子项逐项核销
 
@@ -94,9 +92,9 @@
 | **P1/P2 批次** | 2026-09-09 立项批次：W1/V3/DB1/D1/D2；DB2/V4 | `README.md` 当前状态 L16–17 | 已实施 |
 | **W/V/DB/D/U/R + 数字** | spec 前缀：W1–W3、V1–V4、DB1–DB2、D1–D2、U1/U1A、R5/R6 等 | `specs/README.md` | 已实施或转远期 |
 | **反馈 P1–P7** | 2026-10-15 agent 使用反馈修复批次（与里程碑 P1–P5 同形不同义） | `specs/2026-10-15-agent-usage-feedback-fixes.md` | 已完成 |
-| **R1/R2 审查轮次** | 独立/外部审查轮次与加固：Phase 00-R1/00-R2、01-R1、02-R1 等 | `.review/delivery/*` 各阶段 zip | 进行中（02-R1 已通过） |
+| **R1/R2 审查轮次** | 独立/外部审查轮次与加固：Phase 00-R1/00-R2、01-R1、02-R1 等 | 各阶段独立审查交付记录（历史） | 进行中（02-R1 已通过） |
 | **D1–D40** | 决策编号（D34–D39 仅存在于冻结树，D40 为本次重整） | `decisions.md` | 持续 |
-| **SH-F01–F06、R2-F01–F08、R1-01–R1-12** | 各阶段审查发现编号 | decisions D35/D36；`.review/*/FINDINGS_RESOLUTION.md` | 已关闭或留待对应阶段 |
+| **SH-F01–F06、R2-F01–F08、R1-01–R1-12** | 各阶段审查发现编号 | `decisions.md` D35/D36 | 已关闭或留待对应阶段 |
 
 > 新路线沿用旧 Phase 编号（新 ROADMAP 说明），但范围以新路线为准；`P*`、`R*`、`D*`、`W/V/DB/U*` 等旧编号与 Phase 编号分属不同体系，见上表，勿互相代入。
 
@@ -121,4 +119,4 @@
 
 1. 旧 Phase 00.7/03–10 的正文只有 ROADMAP 概括级条目（§2），**无任何专属 spec/计划**；Phase 07 子项分解、Checkpoint/Restore/批量操作/通用批量读取、综合诊断/自动根因分析、查询/过滤/索引/身份关联等措辞在旧文档中无原文，均按「缺失（用户明确列出）」标注，未补写。
 2. 旧正文可从 Phase 02-R1 冻结树和本阶段增量 Diff 追溯。可达历史搜索范围见 §2。
-3. 检索覆盖工作区 Markdown、历次正式审查目录、冻结树 `567d269`、HEAD `495738e` 与 `git log --all -S`。`.review/work/` 的中间快照抽查其中的路线副本。未提供的会话内草案无法核对。
+3. 检索覆盖工作区 Markdown、冻结树 `567d269`、HEAD `495738e` 与 `git log --all -S`。未提供的会话内草案无法核对。

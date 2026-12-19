@@ -14,7 +14,7 @@ namespace SharpSight.Agent.Avalonia;
 /// Reason 只取有限分类常量，其余如实归 Unknown。
 /// </summary>
 /// <remarks>
-/// <para>安装协议（竞态分析见 .review/phase-01-r1-binding/LOG_SINK_LIFECYCLE.md）：
+/// <para>安装协议：
 /// 全局槽只在首次 Start 写一次，且必须处于应用写入协调的窗口内；写入前后按槽位引用比对观测安装期间的替换。
 /// 此后任何 Start/Stop 都不再写 <see cref="Logger.Sink"/>——被应用替换后按槽位事实如实报告，
 /// 绝不抢占应用的后续写入。</para>

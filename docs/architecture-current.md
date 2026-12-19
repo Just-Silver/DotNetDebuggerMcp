@@ -161,4 +161,4 @@ Phase 09 已验证隔离安装后的十格矩阵和三个 Agent 载荷的字节�
 
 ## 边界
 
-本页不承诺任何目标形态：多数工具的 `Task<string>` 返回、按实例的 Binding 历史、`runtime_history` 的当前记录范围等均为现状而非最终规范，Phase 08 收尾与 Phase 10 审查仍可调整。尚无实测证据的事项以[开放问题](planning/open-questions.md)为**可点入口**（长期维护），其本地归档正文为 `.review/phase-roadmap-rebaseline/KNOWN_ISSUES.md`。
+本页不承诺任何目标形态：多数工具的 `Task<string>` 返回、按实例的 Binding 历史、`runtime_history` 的当前记录范围等均为现状而非最终规范，Phase 08 收尾与 Phase 10 审查仍可调整。尚无实测证据的事项以[开放问题](planning/open-questions.md)为**可点入口**（长期维护）。
