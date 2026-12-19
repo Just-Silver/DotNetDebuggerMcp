@@ -58,6 +58,9 @@ public sealed class AbandonedRegistrationLifecycleTests
         Process? launched = null;
         try
         {
+            // 其他测试类的放弃注册在后台收尾：先等进程级保活计数归零，避免把上一份回调计入本用例基线。
+            await WaitForRetainedCallbackCountAsync(0, ct);
+            var retainedBaseline = DebugSessionManager.RetainedStartupCallbackCount;
             await AbandonStartupAsync(manager, process => launched = CaptureHandle(process), ct);
             await WaitForPendingCountAsync(manager, 1, ct);
             Assert.NotNull(launched);
@@ -70,10 +73,53 @@ public sealed class AbandonedRegistrationLifecycleTests
                 $"释放存在待处理放弃注册时未限时完成：耗时 {stopwatch.Elapsed}。");
             await WaitForPendingCountAsync(manager, 0, ct);
             Assert.False(launched!.HasExited, "释放不得终止或冻结弃置注册的目标进程。");
+            await WaitForRetainedCallbackCountAsync(retainedBaseline + 1, ct);
 
             // 重复释放安全。
             await manager.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10), ct);
             Assert.Equal(0, manager.PendingAbandonedRegistrations);
+
+            KillIfAlive(launched);
+            launched = null;
+            await WaitForRetainedCallbackCountAsync(retainedBaseline, ct);
+        }
+        finally
+        {
+            KillIfAlive(launched);
+            await manager.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task 释放管理器后放弃注册的目标仍可自然启动并退出()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var manager = new DebugSessionManager();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Process? launched = null;
+        try
+        {
+            var pending = manager.LaunchAndAttachAsync(TestTarget.DebugTargetExe, null, process =>
+            {
+                launched = CaptureHandle(process);
+            }, ct: cts.Token);
+            // 启动调用在恢复主线程后才首次异步让出，此时取消会进入放弃注册路径。
+            Assert.False(pending.IsCompleted);
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            Assert.NotNull(launched);
+
+            await manager.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10), ct);
+            for (var i = 0; i < 3; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+
+            var exited = await WaitForNaturalExitAsync(launched!, ct);
+            Assert.True(exited,
+                $"释放管理器后目标未自然退出（pid={launched!.Id}）：CLR 启动回调被遗留注册阻塞或已失效。");
+            Assert.Equal(0, launched.ExitCode);
         }
         finally
         {
@@ -107,6 +153,27 @@ public sealed class AbandonedRegistrationLifecycleTests
         while (manager.PendingAbandonedRegistrations != expected && DateTime.UtcNow < deadline)
             await Task.Delay(50, ct);
         Assert.Equal(expected, manager.PendingAbandonedRegistrations);
+    }
+
+    private static async Task WaitForRetainedCallbackCountAsync(int expected, CancellationToken ct)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (DebugSessionManager.RetainedStartupCallbackCount != expected && DateTime.UtcNow < deadline)
+            await Task.Delay(50, ct);
+        Assert.Equal(expected, DebugSessionManager.RetainedStartupCallbackCount);
+    }
+
+    private static async Task<bool> WaitForNaturalExitAsync(Process process, CancellationToken ct)
+    {
+        try
+        {
+            await process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(15), ct);
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            return false;
+        }
     }
 
     private static void KillIfAlive(Process? process)

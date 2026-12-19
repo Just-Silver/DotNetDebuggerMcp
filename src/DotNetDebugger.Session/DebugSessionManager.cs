@@ -149,8 +149,21 @@ public sealed class DebugSessionManager : IAsyncDisposable
     /// </summary>
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
 
-    /// <summary>已放弃的 CLR 启动注册由本集合持有为引用根，直到运行时回调进入、目标退出或管理器关停。</summary>
+    /// <summary>已放弃的 CLR 启动注册：由本集合计数，回调委托另行由进程级集合保活。</summary>
     private readonly ConcurrentDictionary<AbandonedRegistration, byte> _abandonedRegistrations = new();
+
+    /// <summary>
+    /// 原生 DbgShim 只保存回调函数指针：委托必须保活到注销确认成功。只在 Register 失败或注销成功后移除，
+    /// 注销失败或关停后继续持有到回调收尾，避免原生回调进入已被回收的委托导致进程终止。
+    /// </summary>
+    private static readonly ConcurrentDictionary<PSTARTUP_CALLBACK, byte> s_registeredStartupCallbacks = new();
+
+    /// <summary>当前由进程级集合保活的启动回调数量（测试观察用）。</summary>
+    internal static int RetainedStartupCallbackCount => s_registeredStartupCallbacks.Count;
+
+    private static void RetainStartupCallback(PSTARTUP_CALLBACK callback) => s_registeredStartupCallbacks[callback] = 0;
+
+    private static void ReleaseStartupCallback(PSTARTUP_CALLBACK callback) => s_registeredStartupCallbacks.TryRemove(callback, out _);
 
     /// <summary>当前活动会话（无则 null）。</summary>
     public ActiveDebugSession? Active { get { lock (_gate) return _active; } }
@@ -279,7 +292,16 @@ public sealed class DebugSessionManager : IAsyncDisposable
                 if (!resumed || registration.RuntimeStarted.IsCompleted || exited.IsCompleted)
                 {
                     if (TryUnregisterForRuntimeStartup(registration.Shim, registration.UnregisterToken))
+                    {
+                        ReleaseStartupCallback(registration.Callback);
                         registration.Gate.Dispose();
+                    }
+                    else
+                    {
+                        // 注销未确认：原生侧仍可能回调，保留回调委托保活且不释放 Gate。
+                        try { Actions.Log("launch", $"pid={process.Id}", "startup registration unregister failed; callback retained"); }
+                        catch { /* 观察者异常不得影响启动失败清理。 */ }
+                    }
                 }
                 else
                 {
@@ -406,14 +428,18 @@ public sealed class DebugSessionManager : IAsyncDisposable
                 if (pCordb != IntPtr.Zero) _ = System.Runtime.InteropServices.Marshal.Release(pCordb);
             }
         };
+        // 原生侧只有函数指针，不构成托管引用：注册前先由进程级集合保活，注销确认成功后才释放。
+        RetainStartupCallback(onStart);
         try
         {
-            // 回调由 dbgshim 在原生侧持有函数指针：委托必须活到注销（调用方以局部变量或放弃注册集合保持引用）。
             return (shim, shim.RegisterForRuntimeStartup(process.Id, onStart), onStart, runtimeStarted.Task, gate);
         }
-        catch (Exception ex) when (process.HasExited)
+        catch (Exception ex)
         {
-            throw new InvalidOperationException(DescribeEarlyExit(plan, process, output), ex);
+            ReleaseStartupCallback(onStart);
+            if (process.HasExited)
+                throw new InvalidOperationException(DescribeEarlyExit(plan, process, output), ex);
+            throw;
         }
     }
 
@@ -424,7 +450,7 @@ public sealed class DebugSessionManager : IAsyncDisposable
         catch { return false; }
     }
 
-    /// <summary>一份已放弃的启动注册：管理器集合持有记录即持有回调委托，直到注销或关停收口。</summary>
+    /// <summary>一份已放弃的启动注册：等待运行时回调或目标退出后尝试注销；回调委托由进程级集合独立保活。</summary>
     private sealed class AbandonedRegistration(
         DbgShim shim, IntPtr token, PSTARTUP_CALLBACK callback,
         Task<(bool Started, HRESULT Hr)> runtimeStarted, ManualResetEventSlim gate,
@@ -432,32 +458,30 @@ public sealed class DebugSessionManager : IAsyncDisposable
     {
         public DbgShim Shim { get; } = shim;
         public IntPtr Token { get; } = token;
-        // 字段存在的理由是保活：集合移除记录前原生侧不会注销掉这份委托。
         public PSTARTUP_CALLBACK Callback { get; } = callback;
         public Task<(bool Started, HRESULT Hr)> RuntimeStarted { get; } = runtimeStarted;
         public ManualResetEventSlim Gate { get; } = gate;
         public Task Exited { get; } = exited;
         public System.Diagnostics.Process ExitProbe { get; } = exitProbe;
         public int ProcessId { get; } = processId;
-        public CancellationTokenSource Shutdown { get; } = new();
     }
 
     private async Task CompleteAbandonedRegistrationAsync(AbandonedRegistration abandoned)
     {
+        var released = false;
         try
         {
-            var shutdownWait = Task.Delay(Timeout.InfiniteTimeSpan, abandoned.Shutdown.Token);
-            var completed = await Task.WhenAny(abandoned.RuntimeStarted, abandoned.Exited, shutdownWait).ConfigureAwait(false);
-            if (ReferenceEquals(completed, shutdownWait))
+            await Task.WhenAny(abandoned.RuntimeStarted, abandoned.Exited).ConfigureAwait(false);
+            if (TryUnregisterForRuntimeStartup(abandoned.Shim, abandoned.Token))
             {
-                // 关停时回调可能仍在等待 Gate 或原生 worker 未退：不注销、不释放 Gate，避免提前处置原生仍可能进入的对象。
-                return;
+                ReleaseStartupCallback(abandoned.Callback);
+                released = true;
             }
-
-            if (!TryUnregisterForRuntimeStartup(abandoned.Shim, abandoned.Token))
+            else
+            {
+                // 注销未确认：继续保活回调，Gate 留给可能进入的原生回调使用。
                 LogAbandonedRegistration(abandoned, "放弃的 CLR 启动注册注销失败");
-            // 等待完成后回调已通过 Gate 或进程已退出，Gate 不会再被进入。
-            abandoned.Gate.Dispose();
+            }
         }
         catch (Exception ex)
         {
@@ -466,10 +490,9 @@ public sealed class DebugSessionManager : IAsyncDisposable
         finally
         {
             _abandonedRegistrations.TryRemove(abandoned, out _);
+            if (released) abandoned.Gate.Dispose();
             try { abandoned.ExitProbe.Dispose(); }
             catch (Exception ex) { LogAbandonedRegistration(abandoned, $"放弃的 CLR 启动注册退出探针释放失败：{ex.GetType().Name}: {ex.Message}"); }
-            try { abandoned.Shutdown.Dispose(); }
-            catch (Exception ex) { LogAbandonedRegistration(abandoned, $"放弃的 CLR 启动注册取消源释放失败：{ex.GetType().Name}: {ex.Message}"); }
         }
     }
 
@@ -781,13 +804,8 @@ public sealed class DebugSessionManager : IAsyncDisposable
     /// <summary>宿主退出时撤销会话，未确认的引擎清理交给宿主报告。</summary>
     public async ValueTask DisposeAsync()
     {
-        // 有界关停放弃注册：只发出取消并摘除持有，不逐条等待原生注销（可能阻塞至原生超时），完成任务自行收口资源。
-        foreach (var abandoned in _abandonedRegistrations.Keys)
-        {
-            try { abandoned.Shutdown.Cancel(); }
-            catch (ObjectDisposedException) { /* 收尾任务已释放取消源：该记录已在自行收口 */ }
-            catch (AggregateException ex) { LogAbandonedRegistration(abandoned, $"放弃注册关停取消异常：{ex.GetType().Name}: {ex.Message}"); }
-        }
+        // 有界关停：只清零管理器侧的待处理计数，不等待原生注销。在途收尾继续等待运行时回调或目标退出后注销；
+        // 回调委托由进程级集合保活，关停不会释放原生仍可能调用的委托。
         _abandonedRegistrations.Clear();
         await ForceResetAsync().ConfigureAwait(false);
     }
