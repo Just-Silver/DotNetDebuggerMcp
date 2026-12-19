@@ -289,7 +289,7 @@
   },
   {
     "name": "debug_launch",
-    "description": "启动并附加 .NET 进程。可解析托管入口时自动运行到入口，冻结在 Main 前（尚未执行首条指令，启动钩子可能已执行），可用 debug_frame 直接读栈。入口停顿失败则启动报错，入口不可解析时冻结在启动期。返回会话 id 和工作目录。设断点后用 debug_continue 运行，待绑定项在模块加载时尝试绑定，可用 debug_breakpoint(action=list) 核对；用 debug_wait 和 debug_frame 确认实际命中。agent=true 时请求 Startup Hook 自动接入 UI Agent（默认 false，不等待 Agent Ready，预检失败只附诊断）。",
+    "description": "启动并附加 .NET 进程。可解析托管入口时自动运行到入口，冻结在 Main 前（尚未执行首条指令，启动钩子可能已执行），可用 debug_frame 直接读栈。入口停顿失败则启动报错，入口不可解析时冻结在启动期。返回会话 id 和工作目录。设断点后用 debug_continue 运行，待绑定项在模块加载时尝试绑定，可用 debug_breakpoint(action=list) 核对；用 debug_wait 和 debug_frame 确认实际命中。agent=true 时请求 Startup Hook 自动接入 UI Agent（默认 false，不等待 Agent Ready，预检失败只附诊断）。已通过 NuGet 显式接入的运行中应用直接用 ui_instances 发现，需要调试时用 debug_attach。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -313,7 +313,7 @@
           "default": ""
         },
         "agent": {
-          "description": "是否同时请求 Startup Hook 自动接入运行时 UI Agent（默认 false=纯 CLR 调试保持不变）。需目标 .NET 8+；预检失败只返回诊断，目标仍正常启动/调试。",
+          "description": "是否请求 Startup Hook 自动接入 .NET 8+ WPF/Avalonia UI Agent。默认 false，不影响应用自身的 NuGet 显式接入。预检失败只返回诊断，目标仍正常启动/调试。",
           "type": "boolean",
           "default": false
         }
@@ -1897,12 +1897,12 @@
   },
   {
     "name": "ui_instances",
-    "description": "发现 WPF/Avalonia 运行时 Agent 实例（pid、进程名、框架版本、主窗口标题）。多实例时用 instance=pid 或 InstanceId 指定；发现不代表连接已验证。",
+    "description": "发现 WPF/Avalonia 运行时 Agent 实例。已接入的运行中应用直接调用本工具，无需重启或再次注入。.NET 8+ 两种方式共用相同能力：可改源码时用 NuGet 显式接入，WPF 在 App.OnStartup 用 SharpSight.Agent.Wpf，Avalonia 在 AppBuilder 链用 SharpSight.Agent.Avalonia，调用 UseSharpSightAgent()；免改源码用 ui_launch 或 debug_launch(agent=true) 启动并请求 Startup Hook 自动接入。多实例用 instance=pid 或 InstanceId 指定；发现不代表连接已验证。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "process": {
-          "description": "进程名/窗口标题过滤（子串忽略大小写）；空=全部。",
+          "description": "精确匹配 pid 或 InstanceId，也可按进程名/窗口标题过滤（子串忽略大小写）；空=全部。",
           "type": "string",
           "default": ""
         }
@@ -1912,7 +1912,7 @@
   },
   {
     "name": "ui_launch",
-    "description": "启动一个 WPF/Avalonia 应用并请求 Startup Hook 自动接入运行时 Agent（普通启动：不附加 CLR 调试器、不等待 Agent Ready、不自动 continue）。支持带引号的 apphost 路径与 `dotnet <dll>`，保留原参数/工作目录/环境变量，第三方 DOTNET_STARTUP_HOOKS 按原顺序保留。Hook 预检失败时应用仍会正常启动并返回诊断；启动后用 ui_instances 确认 Agent。需要同时调试 CLR 时改用 debug_launch(agent=true)。",
+    "description": "启动 .NET 8+ WPF/Avalonia 应用并请求 Startup Hook 自动接入运行时 Agent（免改源码，不附加 CLR 调试器、不等待 Agent Ready、不自动 continue）。已通过 NuGet 显式接入的运行中应用直接用 ui_instances，无需重启。支持带引号的 apphost 路径与 `dotnet <dll>`，保留原参数/工作目录/环境变量，第三方 DOTNET_STARTUP_HOOKS 按原顺序保留。Hook 预检失败时应用仍会正常启动并返回诊断；启动后用 ui_instances 发现 Agent。需要同时调试 CLR 时改用 debug_launch(agent=true)。",
     "inputSchema": {
       "type": "object",
       "properties": {

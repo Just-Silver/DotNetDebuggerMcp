@@ -137,9 +137,11 @@ Phase 03 从路线重整冻结树 `4c638d0eae89d9a8a0c57722432eb9c268f848e8` 起
 
 | 项 | 现状值 | 出处 |
 |---|---|---|
-| 宿主包 `DotNetDebuggerMcp` | **2.6.0** | `src/DotNetDebuggerMcp/DotNetDebuggerMcp.csproj` 的 `<Version>`（与 `.mcp/server.json`、`CHANGELOG.md` 三处同步是仓库约定） |
+| 宿主包 `DotNetDebuggerMcp` | **2.6.1** | `src/DotNetDebuggerMcp/DotNetDebuggerMcp.csproj` 的 `<Version>` 与 `.mcp/server.json` 同步 |
 | MCP C# SDK | **`ModelContextProtocol` 2.4.1** | 宿主、`DotNetDebuggerMcp.Client` 与宿主测试项目统一为 2.4.1；独立合同宿主 `tests/Fixtures/SdkContractHost` 同版本，`SdkContractTests` 经真实 stdio 覆盖必填/可选、原生类型、可空与显式 null、`structuredContent`/`outputSchema`、`IsError` 与取消传播。完整回归与真实客户端验收状态见[开放问题](planning/open-questions.md)。 |
-| `SharpSight.Agent.Core` | **0.2.0** | `src/SharpSight.Agent.Core/SharpSight.Agent.Core.csproj` 的 `<Version>`；`SharpSight.Agent.Wpf`、`SharpSight.Agent.Avalonia` 以本表明文计同为 0.2.0 |
+| `SharpSight.Agent.Core` | **0.2.1** | `src/SharpSight.Agent.Core/SharpSight.Agent.Core.csproj` |
+| `SharpSight.Agent.Wpf` | **0.2.0** | `src/SharpSight.Agent.Wpf/SharpSight.Agent.Wpf.csproj` |
+| `SharpSight.Agent.Avalonia` | **0.2.0** | `src/SharpSight.Agent.Avalonia/SharpSight.Agent.Avalonia.csproj` |
 | Agent IPC 协议 | **`AgentProtocol.Version = 7`** | `src/SharpSight.Agent.Core/AgentProtocol.cs`（版本不符拒绝连接） |
 
 上表记录当前源码版本。Phase 09 的发布目标见[开发路线](ROADMAP.md#phase-09--发布与分发验证)。
@@ -155,7 +157,7 @@ Phase 03 从路线重整冻结树 `4c638d0eae89d9a8a0c57722432eb9c268f848e8` 起
 | 发现文件 | `%LOCALAPPDATA%\SharpSight\Agent\instances\`（`SHARPSIGHT_AGENT_DIR` 可覆盖），每实例独占文件、含 token，依赖当前用户 ACL |
 | 更新检查缓存 | `%LOCALAPPDATA%\DotNetDebuggerMcp\update-check.json`（成功 TTL 24 h / 失败 1 h），版本清单查 NuGet flatcontainer |
 
-**宿主 nupkg 包含 `agents/` 载荷、Startup Hook 分发布局的字节证据已取得**（Phase 09 打包产物隔离安装与消费验证：矩阵十格加载程序集哈希与收据一致、宿主内嵌三 Agent 程序集与独立包字节一致，#10 已关闭）；Phase 10 起 CI `Audit packages` 步持续审计四包数量、nuspec `repository commit`、宿主必备条目与三组载荷 SHA-256，任一失败中止发布。上表只记录构建/发布输出与代码可证的路径，字节结论以打包产物审计为准。
+Phase 09 已验证隔离安装后的十格矩阵和三个 Agent 载荷的字节一致性。普通构建使用项目输出，正式宿主组包时由 `ReleaseAgentPayload` 提供对应版本的 NuGet 程序集。来源和字节核对见[工程与验证](development.md#工程与验证)。
 
 ## 边界
 

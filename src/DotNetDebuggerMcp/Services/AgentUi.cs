@@ -12,6 +12,11 @@ namespace DotNetDebuggerMcp.Services;
 /// </summary>
 internal static class AgentUi
 {
+    internal const string MissingAgent = AgentDiscovery.UnknownInjection
+        + "。请核对筛选条件和启动状态，稍后用 ui_instances 再查。已接入的运行中应用无需重启或再次注入。"
+        + "WPF/Avalonia（.NET 8+）可用 ui_launch 或 debug_launch(agent=true) 请求 Startup Hook，仅在新进程启动时生效，请勿重复启动。"
+        + "也可通过 NuGet 引用 SharpSight.Agent.Wpf 或 SharpSight.Agent.Avalonia，在启动代码中调用 UseSharpSightAgent() 后构建运行。";
+
     private const int MaxKnownInstances = 128;
     private static readonly ConcurrentDictionary<string, AgentSnapshot> Snapshots = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, AgentInstance> KnownInstances = new(StringComparer.Ordinal);
@@ -22,7 +27,7 @@ internal static class AgentUi
     internal static int SnapshotCount => Snapshots.Count;
     internal static int KnownInstanceCount => KnownInstances.Count;
 
-    public static AgentResolution Resolve(string process, string instance = "")
+    public static AgentResolution Resolve(string process, string instance = "", string missingMessage = MissingAgent)
     {
         PruneIfNeeded();
         var resolution = AgentClient.Resolve(process, instance);
@@ -55,7 +60,7 @@ internal static class AgentUi
             };
         }
 
-        return resolution;
+        return resolution with { Error = missingMessage };
     }
 
     public static string? DebuggerPausedReason(AgentInstance agent)

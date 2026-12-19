@@ -344,7 +344,7 @@ public static class AgentDiscovery
                 + "请查看应用启动日志或改用受支持的框架版本。",
             AgentDiscoveryStatus.InitializationFailed =>
                 $"检测到运行时 Agent 初始化证据（{DescribeDiagnostic(record)}）：初始化失败，本次不会就绪；"
-                + "请查看应用启动日志后重新注入。",
+                + "请查看应用启动日志，按接入方式检查显式接入的 UseSharpSightAgent() 调用或 Startup Hook 诊断。",
             AgentDiscoveryStatus.InitializationCanceled =>
                 $"检测到运行时 Agent 初始化证据（{DescribeDiagnostic(record)}）：本次尝试已停止，未确认 Agent 可用。",
             _ =>

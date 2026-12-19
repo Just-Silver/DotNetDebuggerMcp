@@ -43,7 +43,7 @@ Phase 00.5 已交付 Startup Hook 自动接入实现，正式包分发证据归 
 
 ## Phase 09 · 发布与分发验证
 
-复用现有发布渠道及基础设施，分发统一 MCP 包和三个 Agent NuGet 包 `SharpSight.Agent.Core`、`SharpSight.Agent.Wpf`、`SharpSight.Agent.Avalonia`。三个 Agent 包统一版本（当前工程版本 `0.2.0`，见[当前架构](architecture-current.md)），首发沿用该版本；MCP 产品独立版本。Startup Hook 随 MCP 包分发，和显式 NuGet 接入共享同一 Agent 实现。IPC 独立版本，只接受相同协议。保留现有版本检查及更新提示，不建设自动更新、独立安装器或新增 npm、Docker 等分发渠道。
+宿主和 `SharpSight.Agent.Core`、`SharpSight.Agent.Wpf`、`SharpSight.Agent.Avalonia` 分别维护版本，按[工程与验证](development.md#工程与验证)独立发布。当前工程版本见[当前架构](architecture-current.md)。Startup Hook 随 MCP 包分发，和显式 NuGet 接入共享同一 Agent 实现。IPC 独立版本，只接受相同协议。保留现有版本检查及更新提示，不建设自动更新、独立安装器或新增 npm、Docker 等分发渠道。
 
 对实际打包产物进行隔离安装与消费，验证宿主包、Startup Hook 与原生依赖的内容、版本及字节证据，以及 NuGet 消费、许可证和真实安装行为。计划矩阵 WPF .NET 8/10，Avalonia 11.3.0、12.0.0、12.2.1，实施时重新核对实际支持范围与测试版本。项目引用或开发目录 DLL 仅用于开发验证。Phase 09 交付包与证据供 Phase 10 审查，公开发布须经 Phase 10 并另获用户明确授权。
 

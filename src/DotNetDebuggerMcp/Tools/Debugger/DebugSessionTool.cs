@@ -30,13 +30,13 @@ public static class DebugSessionTool
     /// <param name="cancellationToken">取消令牌（MCP 客户端取消调用时由框架注入）。</param>
     /// <returns>中文结果提示（会话 id、实际工作目录与初始冻结说明）或错误提示。</returns>
     [McpServerTool]
-    [Description("启动并附加 .NET 进程。可解析托管入口时自动运行到入口，冻结在 Main 前（尚未执行首条指令，启动钩子可能已执行），可用 debug_frame 直接读栈。入口停顿失败则启动报错，入口不可解析时冻结在启动期。返回会话 id 和工作目录。设断点后用 debug_continue 运行，待绑定项在模块加载时尝试绑定，可用 debug_breakpoint(action=list) 核对；用 debug_wait 和 debug_frame 确认实际命中。agent=true 时请求 Startup Hook 自动接入 UI Agent（默认 false，不等待 Agent Ready，预检失败只附诊断）。")]
+    [Description("启动并附加 .NET 进程。可解析托管入口时自动运行到入口，冻结在 Main 前（尚未执行首条指令，启动钩子可能已执行），可用 debug_frame 直接读栈。入口停顿失败则启动报错，入口不可解析时冻结在启动期。返回会话 id 和工作目录。设断点后用 debug_continue 运行，待绑定项在模块加载时尝试绑定，可用 debug_breakpoint(action=list) 核对；用 debug_wait 和 debug_frame 确认实际命中。agent=true 时请求 Startup Hook 自动接入 UI Agent（默认 false，不等待 Agent Ready，预检失败只附诊断）。已通过 NuGet 显式接入的运行中应用直接用 ui_instances 发现，需要调试时用 debug_attach。")]
     public static async Task<string> DebugLaunch(
         [Description("目标可执行文件路径（可含参数，如 DebugTarget.exe 3 8；支持带引号路径与 dotnet <dll>），相对当前工作目录（必填）。")] string commandLine,
         [Description("CLR 启动和入口停顿共用的等待预算（秒），默认 30。已开始的原生附加和清理可能使实际耗时超过预算。")] int timeoutSeconds = 30,
         [Description("目标进程工作目录（默认空=目标 exe/dll 所在目录——对齐手动启动，目标产物写自己目录）。可显式传目录覆盖（如 Web 应用传其 bin 或 publish 目录）。")] string workingDirectory = "",
         [Description("附加环境变量，KEY=VALUE 多行或分号分隔（默认空=继承 server 环境）。DOTNET_STARTUP_HOOKS 路径列表须单独一行，保留列表内分号。")] string environment = "",
-        [Description("是否同时请求 Startup Hook 自动接入运行时 UI Agent（默认 false=纯 CLR 调试保持不变）。需目标 .NET 8+；预检失败只返回诊断，目标仍正常启动/调试。")] bool agent = false,
+        [Description("是否请求 Startup Hook 自动接入 .NET 8+ WPF/Avalonia UI Agent。默认 false，不影响应用自身的 NuGet 显式接入。预检失败只返回诊断，目标仍正常启动/调试。")] bool agent = false,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(commandLine))

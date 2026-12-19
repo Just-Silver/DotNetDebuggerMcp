@@ -27,7 +27,7 @@
 ```bash
 dotnet tool install --global DotNetDebuggerMcp
 ```
-不加 `--version` 时默认安装 NuGet 上最新已发布版本；指定版本写法为 `--version <版本号>`（如上 `2.6.0`）。
+不加 `--version` 时默认安装 NuGet 上最新已发布版本；指定版本写法为 `--version <版本号>`（如上 `2.6.1`）。
 
 ### 升级
 ```bash
@@ -45,7 +45,9 @@ dotnet tool uninstall --global DotNetDebuggerMcp
 
 > 本文描述当前源码中的工具面。已发布旧版的差异见 `CHANGELOG.md`。
 
-**启动时自动接入（优先）**：用 `ui_launch(commandLine=...)` 正常启动，或用 `debug_launch(commandLine=..., agent=true)` 随 CLR 调试启动。`commandLine` 支持带引号的 apphost 路径和 `dotnet MyApp.dll`，可同时提供参数、`workingDirectory` 和 `environment`。Hook 和 Agent 随宿主安装，无需修改目标项目、安装 NuGet 包或重编译。两个启动工具都不等待 Agent 就绪；CLR 调试仍需由调用方 `debug_continue`。普通的 `debug_launch` 默认不注入。
+**应用已在运行时**，若已通过 NuGet 显式接入或 Startup Hook 自动接入，直接用 `ui_instances` 发现实例，无需重启或再次注入。两种方式共用同一套运行时 Agent 能力。
+
+**启动时自动接入**适合不改源码的应用。用 `ui_launch(commandLine=...)` 正常启动，或用 `debug_launch(commandLine=..., agent=true)` 随 CLR 调试启动。`commandLine` 支持带引号的 apphost 路径和 `dotnet MyApp.dll`，可同时提供参数、`workingDirectory` 和 `environment`。Hook 和 Agent 随宿主安装，无需修改目标项目、安装 NuGet 包或重编译。两个启动工具都不等待 Agent 就绪，CLR 调试仍需由调用方 `debug_continue`。普通的 `debug_launch` 默认不请求 Hook。
 
 目标使用现代 .NET 8 或更高版本；Avalonia 的兼容基线为 11.3.0 或 12.x，同一 Agent 不替换目标框架。禁用 Hook、.NET Framework 4.x、Native AOT 和已运行进程不使用自动接入。没有可确认的启动配置时，不冒险注入；未发现 Agent 不等同于确认未注入。
 
@@ -53,7 +55,7 @@ dotnet tool uninstall --global DotNetDebuggerMcp
 
 已继承的第三方 `DOTNET_STARTUP_HOOKS` 路径顺序保持不变；通过 `environment` 显式指定它时，将完整的路径列表单独放在一行，避免与其他环境变量混用分号。
 
-**显式接入**：如需由应用主动控制 Agent 的初始化，可安装对应框架的包并调用扩展方法，沿用应用自身的框架版本：
+**NuGet 显式接入**适合可修改源码、需要自行控制初始化的应用。安装对应框架的包，导入同名命名空间，在启动代码中调用扩展方法后构建并运行应用。沿用应用自身的框架版本。
 
 ```bash
 dotnet add package SharpSight.Agent.Wpf --version 0.2.0        # WPF

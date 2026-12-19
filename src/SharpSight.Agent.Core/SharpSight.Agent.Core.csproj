@@ -8,7 +8,7 @@
     <Nullable>enable</Nullable>
     <IsPackable>true</IsPackable>
     <PackageId>SharpSight.Agent.Core</PackageId>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <Authors>Just-Silver</Authors>
     <Description>SharpSight 运行时 Agent 的共享协议、实例发现与命名管道通信层（WPF/Avalonia Agent 共用）。</Description>
     <RepositoryType>git</RepositoryType>

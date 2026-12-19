@@ -40,7 +40,8 @@
 ## 关键约束（跨项目共享）
 
 - **全项目异步优先**。I/O、IPC、进程通信和长请求使用适用的原生异步 API，逐层传播取消。纯内存计算和必须同步的框架 API 可以同步执行。禁止无故阻塞等待异步任务，禁止用 `Task.Run` 包装同步 I/O 来充当异步，也不得在 UI Dispatcher 上长时间阻塞。详见[工程与验证](docs/development.md#工程与验证)。
-- **发布 = 推 `v*` tag** 触发 CI 发布（pack → NuGet → GitHub Release，正文取 CHANGELOG 版本段）。**通过 Phase 10 发布门槛且取得用户明确授权后才可推 tag**；版本号三处同步与发布核对见 `docs/development.md`「工程与验证」。
+- **四包独立发版**。宿主、Core、WPF、Avalonia 分别判断变更和版本。只给有实际发布内容的包升版、打包和上传，未变更包复用 NuGet 正式原件。禁止为统一版本或提交号而连带升版。发版前按 [工程与验证](docs/development.md#工程与验证) 核对来源、依赖和宿主载荷。
+- **通过 Phase 10 发布门槛且取得用户明确授权后才可推 `v*` 标签**。标签触发 CI 发布到 NuGet 与 GitHub Release，正文取 CHANGELOG 对应版本段。
 - **改 MCP 工具（新增/删除/改名/加参/改默认值/改行为）必须同步工具 `[Description]` 与服务器握手简介，与代码改动同 commit**——二者是 agent 的「可见」与「触发」通道，漏改等于新能力不可被发现。护栏：`DotNetDebuggerMcpCmdTests.握手_*` 系列断言。
 - 工程惯例：修改逻辑后 build 通过 + 单元测试通过 + 本机跑 Client/CLI 确认输出（CI 的 build.yml 只做 build/test/发布，不跑端到端）。
 

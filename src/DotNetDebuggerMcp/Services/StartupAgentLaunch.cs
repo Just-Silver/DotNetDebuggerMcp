@@ -484,11 +484,13 @@ internal sealed class StartupAgentInjection : IDisposable
 
     internal string Describe(string fallback)
     {
+        const string guidance = " 已通过 NuGet 显式接入的应用可直接用 ui_instances 发现，无需再次注入。"
+            + "可改源码的 .NET 8+ WPF/Avalonia 应用也可引用对应 Agent 包，在启动时调用 UseSharpSightAgent()。";
         if (_error is not null)
-            return $"Agent 注入：已请求但失败——{_error}。{fallback}";
+            return $"Agent 注入：已请求但失败——{_error}。{fallback}{guidance}";
         if (Preflight.CanInject)
             return $"Agent 注入：已配置 Startup Hook（{Preflight.Message}）。不等待 Agent Ready，启动后用 ui_instances 确认。";
-        return $"Agent 注入：未启用——{Preflight.Message} {fallback}";
+        return $"Agent 注入：未启用——{Preflight.Message} {fallback}{guidance}";
     }
 
     public void Dispose() => _scope?.Dispose();

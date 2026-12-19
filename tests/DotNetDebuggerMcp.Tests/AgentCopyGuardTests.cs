@@ -33,6 +33,13 @@ public sealed class AgentCopyGuardTests
         { nameof(DebugTimelineTool.DebugTimeline), "时间线" },          // 统一时间线语义
         { nameof(DebugObjectTool.DebugObject), "depth" },               // 受控递归下钻参数
         { nameof(UiTools.UiInstances), "instance=pid" },                 // 多实例必须能发现并要求精确指定
+        { nameof(UiTools.UiInstances), "SharpSight.Agent.Wpf" },
+        { nameof(UiTools.UiInstances), "SharpSight.Agent.Avalonia" },
+        { nameof(UiTools.UiInstances), "UseSharpSightAgent()" },
+        { nameof(UiTools.UiInstances), "无需重启" },
+        { nameof(UiTools.UiInstances), "debug_launch(agent=true)" },
+        { nameof(UiLaunchTool.UiLaunch), "NuGet" },
+        { nameof(DebugSessionTool.DebugLaunch), "NuGet" },
         { nameof(UiTools.UiFind), "控件清单" },                         // ui_find 返回文本控件清单（无视觉）
         { nameof(UiTools.UiFind), "无视觉" },
         { nameof(UiTools.UiFind), "patterns" },                          // ui_find 输出能力清单
@@ -87,6 +94,7 @@ public sealed class AgentCopyGuardTests
     // 锁「agent 据以正确调用」的关键事实：默认值、取值域、护栏语义；改参数说明必须同步改此处。
     public static TheoryData<string, string, string> ParamContractData => new()
     {
+        { nameof(DebugSessionTool.DebugLaunch), "agent", "NuGet" },
         { nameof(ScreenshotTool.Screenshot), "mode", "auto" },             // 模式推断默认值
         { nameof(ScreenshotTool.Screenshot), "frameId", "ui_find" },
         { nameof(ScreenshotTool.Screenshot), "filePath", "落盘" },

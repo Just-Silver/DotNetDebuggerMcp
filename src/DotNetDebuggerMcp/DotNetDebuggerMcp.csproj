@@ -14,7 +14,7 @@
     <!-- Set recommended package metadata -->
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageId>DotNetDebuggerMcp</PackageId>
-    <Version>2.6.0</Version>
+    <Version>2.6.1</Version>
     <ToolCommandName>DotNetDebuggerMcp</ToolCommandName>
     <Authors>Just-Silver</Authors>
     <RepositoryType>git</RepositoryType>
@@ -77,6 +77,19 @@
   <ItemGroup>
     <InternalsVisibleTo Include="DotNetDebuggerMcp.Tests" />
   </ItemGroup>
+
+  <!-- 同版本跨提交重编译会改变 MVID，发布时必须使用对应 NuGet 包中的原始程序集。 -->
+  <Target Name="UseReleaseAgentPayload" AfterTargets="ComputeFilesToPublish" Condition="'$(ReleaseAgentPayload)' != ''">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+          Condition="'%(ResolvedFileToPublish.RelativePath)' == 'SharpSight.Agent.Core.dll' Or
+                     '%(ResolvedFileToPublish.RelativePath)' == 'agents\wpf\SharpSight.Agent.Wpf.dll' Or
+                     '%(ResolvedFileToPublish.RelativePath)' == 'agents\avalonia\SharpSight.Agent.Avalonia.dll'" />
+      <ResolvedFileToPublish Include="$(ReleaseAgentPayload)/SharpSight.Agent.Core.dll" RelativePath="SharpSight.Agent.Core.dll" CopyToPublishDirectory="Always" />
+      <ResolvedFileToPublish Include="$(ReleaseAgentPayload)/SharpSight.Agent.Wpf.dll" RelativePath="agents\wpf\SharpSight.Agent.Wpf.dll" CopyToPublishDirectory="Always" />
+      <ResolvedFileToPublish Include="$(ReleaseAgentPayload)/SharpSight.Agent.Avalonia.dll" RelativePath="agents\avalonia\SharpSight.Agent.Avalonia.dll" CopyToPublishDirectory="Always" />
+    </ItemGroup>
+  </Target>
 
   <!-- PackAsTool 的 NETSDK1146：dotnet tool 禁止带平台标签的 TFM（官方错误列表 2026-05 仍在，
        dotnet/sdk#52716 官方支持进行中）。spike 实测（SDK 10.0.401，2026-09-22）：原样 pack ❌、
